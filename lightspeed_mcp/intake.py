@@ -172,6 +172,8 @@ class InvoiceMatcher:
         spans: list[int] = []  # the matrices a shared vendor number is used in, when more than one
         if vendor_number:
             by_number = self.with_vendor_number(vendor_id, vendor_number)
+            if line.get("matrix_id") is not None:  # one fabric code on the suit, vest and pants: the matrix decides
+                by_number = [i for i in by_number if fmt.ref_id(i.get("itemMatrixID")) == int(line["matrix_id"])]
             if len(by_number) == 1 and not given:
                 return found(by_number[0])
             if by_number and given:

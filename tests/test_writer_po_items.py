@@ -837,3 +837,24 @@ def test_server_checks_file_lines_like_intake_invoice(writer, tmp_path):
     path = _invoice_file(tmp_path, [{**INVOICE, "lines": [{"quantity": "two", "unit_cost": 1}]}])
     with pytest.raises(RuleViolation, match="quantity"):
         writer.intake_invoices(path, normalize=server._invoice_from_file)
+
+
+def test_intake_batch_records_an_invoice_whose_plan_fails_to_rebuild(writer, fake_api, write_switch, tmp_path,
+                                                                     monkeypatch):
+    turn_on(write_switch)
+    path = _invoice_file(tmp_path, [SECOND])
+    code = writer.intake_invoices(path, 1, 1)["confirm_code"]
+    real, calls = writer.intake_invoice, []
+
+    def refusing(*args, **kwargs):  # the batch check passes; the rebuild just before sending is refused
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuleViolation("Refused: lines 10 and 12 are the same item.")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(writer, "intake_invoice", refusing)
+    result = writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code=code)
+    assert result["finished"] is False and "same item" in result["invoices"][0]["stopped"]
+    saved = json.loads((tmp_path / "batch result 1-1.json").read_text(encoding="utf-8"))
+    assert "same item" in saved["invoices"][0]["stopped"]
+    assert fake_api.requests == []

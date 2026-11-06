@@ -2229,14 +2229,23 @@ class InventoryWriter:
                     results.append({"n": e["n"], "invoice": e["invoice"], "skipped": e["skip"]})
                     continue
                 invoice = data[e["n"] - 1]
-                plan = self.intake_invoice(**invoice, _plan_only=True)
+                try:
+                    plan = self.intake_invoice(**invoice, _plan_only=True)
+                except Exception as error:  # noqa: BLE001 - recorded, then the batch stops
+                    results.append({"n": e["n"], "invoice": e["invoice"],
+                                    "stopped": f"its plan could not be rebuilt; not sent: {error}"})
+                    return save(False, "Stopped before this invoice; invoices above it were entered.")
                 if self._signature_core(self._intake_signature(plan)) != self._signature_core(e["sig"]):
                     results.append({"n": e["n"], "invoice": e["invoice"], "stopped": "its plan changed since the dry "
                                     "run (other than items created earlier in this batch); not sent"})
                     return save(False, "Stopped before this invoice; invoices above it were entered.")
                 for r in plan.requests:
                     self.writes.check("intake_invoice", r.method, NEW_REF.sub("0", r.path), r.body)
-                out = self._send_plan(plan, plan.confirm_code())
+                try:
+                    out = self._send_plan(plan, plan.confirm_code())
+                except Exception as error:  # noqa: BLE001 - recorded, then the batch stops
+                    results.append({"n": e["n"], "invoice": e["invoice"], "failed": str(error)})
+                    return save(False, "Stopped at an error while sending this invoice; check its PO in Lightspeed.")
                 row = {"n": e["n"], "invoice": e["invoice"], "finished": out.get("finished"),
                        "order_id": (out.get("created") or {}).get("order"), "requests": len(out.get("done") or [])}
                 if not out.get("finished"):

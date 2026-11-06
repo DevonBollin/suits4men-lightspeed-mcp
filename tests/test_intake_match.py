@@ -57,6 +57,14 @@ def test_a_code_used_in_several_matrices_asks_for_the_garment_type(reads):
     assert m.status == "existing" and m.item["itemID"] == "1801"
 
 
+def test_a_shared_code_in_another_matrix_does_not_match_this_lines_matrix(reads):
+    """The suit's style code saved on the suit (matrix 7) must not catch the vest line (matrix 8) of the same
+    color/size/fit (San Malone 1137451: a 3pc's suit and vest share S602512U-01)."""
+    [m] = match(reads, {"vendor_number": "CV-100", "matrix_id": 8, "color": "Black", "size": "40R", "fit": "Classic",
+                        "quantity": 1, "unit_cost": 10, "price": 49.5})
+    assert m.status == "new_variant" and m.matrix["itemMatrixID"] == "8"
+
+
 def test_by_matrix_and_values_ignoring_case(reads):
     [m] = match(reads, {"matrix_id": 7, "color": "black", "size": "42r", "fit": "slim", "quantity": 1, "unit_cost": 63.5})
     assert m.status == "existing" and m.item["itemID"] == "1644" and not m.vendor_number_known
