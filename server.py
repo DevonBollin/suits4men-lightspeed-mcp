@@ -23,7 +23,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lightspeed_mcp import info, intake, snapshots
 from lightspeed_mcp.client import LightspeedClient, make_http
@@ -889,6 +889,38 @@ def intake_invoice(
                                           new_vendor.model_dump() if new_vendor else None, allow_similar_names,
                                           [i.model_dump() for i in incidentals or []]),
                writer)
+
+
+def _invoice_from_file(invoice: dict) -> dict:
+    """One invoice of an intake_invoices file, checked the way intake_invoice checks its arguments."""
+    out = dict(invoice)
+    try:
+        out["lines"] = [InvoiceLine.model_validate(line).model_dump() for line in invoice.get("lines") or []]
+        out["incidentals"] = [Incidental.model_validate(i).model_dump() for i in invoice.get("incidentals") or []]
+    except ValidationError as e:
+        raise ValueError(f"invoice {invoice.get('invoice_number')}: {e.errors()[0].get('loc')} "
+                         f"{e.errors()[0].get('msg')}") from None
+    return out
+
+
+@write_tool
+def intake_invoices(
+    file: Annotated[str, Field(description="Full path on this computer of a .json file: a list of invoices, each an object of intake_invoice's arguments (vendor_id, invoice_number, invoice_date, lines, ship_cost, other_cost, incidentals, mark_received, save_vendor_numbers).")],
+    first: Annotated[int, Field(description="Position in the file of the first invoice in this batch (1 = the first).")] = 1,
+    count: Annotated[int, Field(description="Invoices in this batch (1-25).")] = 20,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Enter many prepared invoices in one approval: intake_invoice for each invoice in a batch of a JSON
+    file. The dry run builds every invoice's plan, writes the full plan (every request body) to
+    '{file} plan {first}-{last}.json' beside the file, and returns one short row per invoice (lines,
+    units, cost, requests, new items, warnings) and one confirm code. Invoices whose number is already a
+    PO for the vendor are skipped. A variant several invoices need is created once, by the first. When
+    sent, each invoice's plan is rebuilt just before it goes and must do the same as at the dry run;
+    the send stops at the first difference or failure. Progress goes to '{file} result {first}-{last}.json'
+    and the write log (each invoice logged as intake_invoice). New vendors, new brands and existing POs
+    go through intake_invoice. Stock changes only when the user clicks Add Received To Inventory."""
+    return run(lambda w: w.intake_invoices(file, first, count, dry_run, confirm_code, _invoice_from_file), writer)
 
 
 @write_tool

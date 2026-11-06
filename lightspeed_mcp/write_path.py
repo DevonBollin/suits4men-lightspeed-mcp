@@ -232,6 +232,9 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     # numbers, lines and received quantities, and the PO's dates.
     "intake_invoice": (NEW_VENDOR, NEW_BRAND, NEW_ORDER, NEW_MATRIX_ITEM, NEW_STANDALONE_ITEM, ITEM_VENDOR_NUMBERS,
                        ITEM_INTAKE_COST, NEW_ORDER_LINE, ORDER_LINE_INTAKE, ORDER_HEADER),
+    # Many invoices from a file, one approval: each invoice is sent as intake_invoice (and logged so).
+    "intake_invoices": (NEW_ORDER, NEW_MATRIX_ITEM, NEW_STANDALONE_ITEM, ITEM_VENDOR_NUMBERS, ITEM_INTAKE_COST,
+                        NEW_ORDER_LINE, ORDER_LINE_INTAKE, ORDER_HEADER),
     "update_matrix": (UPDATE_MATRIX,),
     "create_vendor": (NEW_VENDOR,),
     "create_brand": (NEW_BRAND,),

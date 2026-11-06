@@ -36,6 +36,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from datetime import date, datetime
 
 from . import format as fmt
@@ -49,6 +50,10 @@ from .write_path import WriteClient
 MAX_REQUESTS_PER_CALL = 100  # variants or PO lines in one call
 MAX_LINE_QUANTITY = 1000  # a sanity limit for one PO line
 MAX_INVOICE_LINES = 100  # one invoice; each line can need up to 3 requests (item, vendor number, PO line)
+MAX_BATCH_INVOICES = 25  # intake_invoices: invoices in one approval
+# The intake_invoice arguments an invoice in an intake_invoices file may have (no new vendors or existing POs).
+INTAKE_FILE_KEYS = frozenset({"vendor_id", "invoice_number", "invoice_date", "lines", "ship_cost", "other_cost",
+                              "incidentals", "mark_received", "save_vendor_numbers"})
 
 
 # ---- the plan: exactly what would be sent ---------------------------------------------------
@@ -1747,6 +1752,7 @@ class InventoryWriter:
         new_vendor: dict | None = None,
         allow_similar_names: bool = False,
         incidentals: list[dict] | None = None,
+        _plan_only: bool = False,
     ) -> dict:
         """See intake.py for how lines are matched. The plan, in order: a new vendor and brands if the
         document has them, the PO (new, or the one given, with the document's shipping and other costs),
@@ -2024,7 +2030,214 @@ class InventoryWriter:
                      f"Nothing is received. When the goods arrive, run this again with mark_received=true for {po_text}.")
             return Plan("intake_invoice", summary, requests, warnings, after, max_requests=4 * MAX_INVOICE_LINES)
 
+        if _plan_only:  # intake_invoices: the plan itself, built against Lightspeed as it is now
+            return build()
         return self._run("intake_invoice", dry_run, confirm_code, build)
+
+    # ---- 10b. many invoices from a file, one approval -------------------------------------------------
+
+    @staticmethod
+    def _intake_file(path: str) -> tuple[list[dict], str]:
+        file = Path(path)
+        if file.suffix.lower() != ".json" or not file.is_file():
+            raise RuleViolation(f"Refused: {path} is not a .json file on this computer.")
+        raw = file.read_bytes()
+        try:
+            data = json.loads(raw)
+        except ValueError as e:
+            raise RuleViolation(f"Refused: {path} is not valid JSON ({e}).") from None
+        if not isinstance(data, list) or not data or not all(isinstance(d, dict) for d in data):
+            raise RuleViolation("Refused: the file must hold a list of invoices, each an object of intake_invoice's "
+                                "arguments.")
+        for number, invoice in enumerate(data, 1):
+            extra = sorted(set(invoice) - INTAKE_FILE_KEYS)
+            if extra:
+                raise RuleViolation(f"Refused: invoice {number} in the file has fields intake_invoices doesn't take: "
+                                    f"{', '.join(extra)}. New vendors and existing POs go through intake_invoice.")
+            if invoice.get("vendor_id") is None or not rules.clean(invoice.get("invoice_number")):
+                raise RuleViolation(f"Refused: invoice {number} in the file needs vendor_id and invoice_number.")
+            if not isinstance(invoice.get("lines"), list) or not invoice["lines"]:
+                raise RuleViolation(f"Refused: invoice {number} in the file has no lines.")
+            if any(isinstance(line, dict) and rules.clean((line.get("new_item") or {}).get("new_brand"))
+                   for line in invoice["lines"]):
+                raise RuleViolation(f"Refused: invoice {number} in the file creates a brand (new_brand). Create the "
+                                    "brand first (create_brand) and use its manufacturer_id.")
+        return data, hashlib.sha256(raw).hexdigest()
+
+    def _intake_signature(self, plan: Plan) -> dict:
+        """What an invoice's plan does, independent of whether its items exist yet: the new PO, the PO's
+        header, and each line as (item name, quantity, cost, received). An item another invoice in the same
+        batch creates first is 'new' at the dry run and 'existing' when this invoice is sent; its name is the
+        same either way, so the signature is too."""
+        new_names = {r.creates: fmt.text((r.body or {}).get("description")) for r in plan.requests
+                     if r.method == "POST" and r.path == "Item.json" and r.creates}
+        line_bodies = [r.body for r in plan.requests if r.method == "POST" and r.path == "OrderLine.json"]
+        existing = [str(b.get("itemID")) for b in line_bodies if not NEW_REF.fullmatch(str(b.get("itemID")))]
+        names = {k: fmt.text(v.get("description")) for k, v in self._items_by_id(existing).items()} if existing else {}
+        lines = []
+        for body in line_bodies:
+            ref = str(body.get("itemID"))
+            m = NEW_REF.fullmatch(ref)
+            lines.append([new_names.get(m.group(1)) if m else names.get(ref, f"item {ref}"), body.get("quantity"),
+                          body.get("price"), body.get("numReceived")])
+        return {"order": [r.body for r in plan.requests if r.method == "POST" and r.path == "Order.json"],
+                "header": [r.body for r in plan.requests if r.method == "PUT" and r.path.startswith("Order/")],
+                "lines": sorted(lines, key=lambda x: json.dumps(x, default=str)),
+                "new_items": sorted(n for n in new_names.values() if n)}
+
+    @staticmethod
+    def _signature_core(sig: dict) -> dict:
+        return {k: sig[k] for k in ("order", "header", "lines")}
+
+    def _intake_batch(self, data: list[dict], first: int, count: int) -> list[dict]:
+        chosen = data[first - 1:first - 1 + count]
+        if first < 1 or not chosen:
+            raise RuleViolation(f"Refused: the file has {len(data)} invoice(s); nothing at position {first}.")
+        entries, problems = [], []
+        for number, invoice in enumerate(chosen, first):
+            ref = rules.clean(invoice.get("invoice_number"))
+            taken = self._ref_taken(invoice["vendor_id"], ref)
+            if taken:
+                entries.append({"n": number, "invoice": ref, "skip": f"already purchase order {taken.get('orderID')}"})
+                continue
+            try:
+                plan = self.intake_invoice(**invoice, _plan_only=True)
+            except RuleViolation as e:
+                problems.append(f"#{number} ({ref}): {e}")
+                continue
+            if len(plan.requests) > plan.max_requests:
+                problems.append(f"#{number} ({ref}): {len(plan.requests)} requests; the limit is {plan.max_requests}.")
+                continue
+            for r in plan.requests:
+                self.writes.check("intake_invoice", r.method, NEW_REF.sub("0", r.path), r.body)
+            entries.append({"n": number, "invoice": ref, "date": invoice.get("invoice_date"), "plan": plan,
+                            "sig": self._intake_signature(plan)})
+        if problems:
+            raise RuleViolation("Refused: some invoices can't be entered as they are. " + " ".join(problems[:10])
+                                + (f" ({len(problems) - 10} more)" if len(problems) > 10 else ""))
+        return entries
+
+    @staticmethod
+    def _batch_code(digest: str, first: int, count: int, entries: list[dict]) -> str:
+        canonical = json.dumps(["intake_invoices", digest, first, count,
+                                [[e["invoice"], e.get("skip"),
+                                  InventoryWriter._signature_core(e["sig"]) if "sig" in e else None] for e in entries]],
+                               sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
+
+    def intake_invoices(self, path: str, first: int = 1, count: int = 20, dry_run: bool = True,
+                        confirm_code: str | None = None, normalize=None) -> dict:
+        """intake_invoice for many invoices from a JSON file, in one approval. The dry run builds every
+        invoice's plan against Lightspeed as it is now, writes all of them to a plan file beside the
+        input, and returns a short summary per invoice and one confirm code. Invoices whose reference
+        is already a PO for the vendor are skipped. When sent, each invoice's plan is rebuilt just
+        before it goes (items an earlier invoice created are now existing), checked to do the same
+        thing as at the dry run, and sent; it stops at the first difference or failure. Progress goes
+        to a result file beside the input as well as the write log."""
+        if not dry_run:
+            self.writes.switch.require_on()
+            if not (confirm_code or "").strip():
+                raise WriteRefused("Refused: intake_invoices with dry_run=false needs the confirm_code from a dry run "
+                                   "of this exact batch, after the user has approved it. Nothing was sent.")
+        if not 1 <= int(count) <= MAX_BATCH_INVOICES:
+            raise RuleViolation(f"Refused: count must be 1 to {MAX_BATCH_INVOICES}.")
+        data, digest = self._intake_file(path)
+        if normalize is not None:  # the server checks each invoice's lines as intake_invoice's own arguments
+            try:
+                data = [normalize(invoice) for invoice in data]
+            except ValueError as e:
+                raise RuleViolation(f"Refused: the file has an invoice intake_invoice wouldn't take: {e}") from None
+        entries = self._intake_batch(data, int(first), int(count))
+        code = self._batch_code(digest, int(first), int(count), entries)
+        last = int(first) + len(data[int(first) - 1:int(first) - 1 + int(count)]) - 1
+        stem = Path(path).with_suffix("")
+        if dry_run:
+            return self._batch_dry_run(entries, code, Path(f"{stem} plan {first}-{last}.json"), path)
+        if confirm_code.strip() != code:
+            raise WriteRefused(f"Refused: confirm_code '{confirm_code}' does not match this batch (now '{code}'). The "
+                               "file or the data in Lightspeed changed since the dry run. Nothing was sent. Run the dry "
+                               "run again and show the user the new summary.")
+        return self._batch_send(data, entries, code, Path(f"{stem} result {first}-{last}.json"))
+
+    def _batch_dry_run(self, entries: list[dict], code: str, plan_file: Path, path: str) -> dict:
+        detail, rows, new_items = [], [], {}
+        for e in entries:
+            if "skip" in e:
+                rows.append({"n": e["n"], "invoice": e["invoice"], "skipped": e["skip"]})
+                continue
+            plan, sig = e["plan"], e["sig"]
+            units = sum(int(line[1] or 0) for line in sig["lines"])
+            cost = sum(int(line[1] or 0) * float(line[2] or 0) for line in sig["lines"])
+            for name in sig["new_items"]:
+                new_items.setdefault(name, e["invoice"])
+            rows.append(fmt.prune({"n": e["n"], "invoice": e["invoice"], "date": e["date"], "lines": len(sig["lines"]),
+                                   "units": units, "cost": round(cost, 2), "requests": len(plan.requests),
+                                   "new_items": len(sig["new_items"]), "warnings": plan.warnings}))
+            detail.append({"n": e["n"], "invoice": e["invoice"], "summary": plan.summary, "warnings": plan.warnings,
+                           "requests": [{"does": r.label, "method": r.method, "path": r.path, "body": r.body}
+                                        for r in plan.requests]})
+        plan_file.write_text(json.dumps({"confirm_code": code, "invoices": detail}, indent=1, ensure_ascii=False),
+                             encoding="utf-8")
+        writes_on = self.writes.switch.is_on()
+        sent = [r for r in rows if "skipped" not in r]
+        return fmt.prune({
+            "dry_run": True,
+            "nothing_sent": "This was a dry run. Nothing was sent to Lightspeed.",
+            "summary": (f"Enter {len(sent)} invoice(s) from {path} as purchase orders in Check In "
+                        f"({sum(r['units'] for r in sent)} unit(s), {sum(r['cost'] for r in sent):.2f} at cost, "
+                        f"{sum(r['requests'] for r in sent)} request(s)); {len(rows) - len(sent)} skipped. "
+                        f"{len(new_items)} new item(s) in all, each created once by the first invoice that has it."),
+            "invoices": rows,
+            "new_items": sorted(new_items)[:30] + ([f"... {len(new_items) - 30} more in the plan file"]
+                                                   if len(new_items) > 30 else []),
+            "plan_file": str(plan_file),
+            "confirm_code": code,
+            "writes_enabled": writes_on,
+            "how_to_apply": ("Show the user the summary, the per-invoice rows and warnings, and where the plan file is. "
+                             "Only if the user approves this batch in chat, call intake_invoices again with the same "
+                             f"arguments plus dry_run=false and confirm_code=\"{code}\". The send can take minutes; "
+                             "follow it in the result file or the write log."
+                             + ("" if writes_on else " Writes are currently turned off on this computer.")),
+        })
+
+    def _batch_send(self, data: list[dict], entries: list[dict], code: str, result_file: Path) -> dict:
+        results = []
+
+        def save(finished: bool, note: str | None = None) -> dict:
+            out = fmt.prune({"dry_run": False, "finished": finished, "batch_confirm_code": code, "invoices": results,
+                             "note": note, "result_file": str(result_file),
+                             "write_log": str(self.writes.write_log.path),
+                             "after": "Stock does NOT change yet. Each PO is in Check In: check it against the goods, "
+                                      "click Add Received To Inventory, then Finished."})
+            result_file.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+            return out
+
+        try:
+            for e in entries:
+                if "skip" in e:
+                    results.append({"n": e["n"], "invoice": e["invoice"], "skipped": e["skip"]})
+                    continue
+                invoice = data[e["n"] - 1]
+                plan = self.intake_invoice(**invoice, _plan_only=True)
+                if self._signature_core(self._intake_signature(plan)) != self._signature_core(e["sig"]):
+                    results.append({"n": e["n"], "invoice": e["invoice"], "stopped": "its plan changed since the dry "
+                                    "run (other than items created earlier in this batch); not sent"})
+                    return save(False, "Stopped before this invoice; invoices above it were entered.")
+                for r in plan.requests:
+                    self.writes.check("intake_invoice", r.method, NEW_REF.sub("0", r.path), r.body)
+                out = self._send_plan(plan, plan.confirm_code())
+                row = {"n": e["n"], "invoice": e["invoice"], "finished": out.get("finished"),
+                       "order_id": (out.get("created") or {}).get("order"), "requests": len(out.get("done") or [])}
+                if not out.get("finished"):
+                    row["failed"] = out.get("failed")
+                    results.append(row)
+                    return save(False, "Stopped at the first failure; check this invoice's PO in Lightspeed.")
+                results.append(row)
+                save(False, "Still sending...")
+                self.reader.forget_cached()  # the next invoice sees what this one created
+            return save(True)
+        finally:
+            self.reader.forget_cached()
 
     # ---- 11. update an existing matrix ----------------------------------------------------------------
 

@@ -261,6 +261,7 @@ across several entries and switched over atomically. See
 | `remove_po_lines` | `DELETE OrderLine/<id>.json` for lines with nothing received (Lightspeed deletes them for good; logged first) | Remove a line with anything received |
 | `set_vendor_numbers` | `PUT Item/<id>.json` with the vendor's own number or style code (Lightspeed's Vendor ID), keeping the item's other vendor numbers; the same code goes in Manufacturer SKU (standing rule) | Give an item a second number for the same vendor |
 | `intake_invoice` | A whole invoice or packing slip in one approval: PO, new items, vendor numbers, each item's default cost set to the invoice cost and Manufacturer SKU to the vendor's style code, lines with what was received, Check In | Add the goods to stock (a click in Lightspeed) |
+| `intake_invoices` | Up to 25 prepared invoices from a JSON file in one approval, each sent as `intake_invoice`; invoices already on a PO are skipped | New vendors, new brands, existing POs; add the goods to stock |
 | `update_matrix` | `PUT ItemMatrix/<id>.json`: description, category, brand, vendor, default cost, Default price, only what changes | Change the attribute set or values, or archive |
 | `create_vendor` | `POST Vendor.json`: name (as the vendor writes it) and account number | Create a duplicate or near-duplicate (see below); update or archive a vendor |
 | `create_brand` | `POST Manufacturer.json`: the brand's name | Create a duplicate or near-duplicate; Lightspeed can't delete a brand |
@@ -328,6 +329,31 @@ PO 219); whether it spreads Other too is not confirmed.
 A vendor Lightspeed doesn't have yet (`new_vendor`), or a new brand on a new
 item (`new_brand`), is created first in the same plan, so a new supplier
 doesn't block the intake.
+
+#### Entering a backlog of invoices (`intake_invoices`)
+
+For dozens of invoices already read into a file, one dry run per invoice is
+too much to review. `intake_invoices` takes a `.json` file holding a list of
+invoices, each an object of `intake_invoice`'s arguments (`vendor_id`,
+`invoice_number`, `invoice_date`, `lines`, `ship_cost`, `other_cost`,
+`incidentals`, `mark_received`, `save_vendor_numbers`), and a batch of it
+(`first`, `count`, at most 25).
+
+- The dry run builds each invoice's plan against Lightspeed as it is now and
+  writes every request body to `<file> plan <first>-<last>.json` beside the
+  file. The chat gets one row per invoice (lines, units, cost, requests, new
+  items, warnings), the list of new items, and one confirm code.
+- An invoice whose number is already a PO for its vendor is skipped, so a
+  batch can be re-run after a stop.
+- When sent, each invoice's plan is rebuilt just before it goes. A variant
+  that several invoices need is created by the first and found as existing by
+  the rest; otherwise the plan must do exactly what it did at the dry run, or
+  the send stops there. It also stops at the first failed request.
+- Progress is written after each invoice to `<file> result <first>-<last>.json`;
+  each invoice is in the write log as `intake_invoice`. A batch can take
+  minutes, longer than the chat waits: read the result file to follow it.
+- Lines are checked as `intake_invoice` checks them. New vendors, new brands
+  and existing POs are refused: create those first or use `intake_invoice`.
 
 New vendors and brands: a name an existing one already has is refused,
 ignoring case, punctuation and Inc/LLC/Ltd, archived vendors included. A

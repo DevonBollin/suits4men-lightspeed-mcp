@@ -701,3 +701,125 @@ def test_new_items_from_an_invoice_get_the_style_code_as_manufacturer_sku(writer
          "price": 599.95, "vendor_number": "CV-COB"}])
     [new] = [r for r in result["requests"] if r["path"].endswith("/Item.json")]
     assert new["body"]["manufacturerSku"] == "CV-COB"
+
+
+# ---- intake_invoices: many invoices from a file -------------------------------------------------------------
+
+
+def _invoice_file(tmp_path, invoices) -> str:
+    path = tmp_path / "batch.json"
+    path.write_text(json.dumps(invoices), encoding="utf-8")
+    return str(path)
+
+
+SECOND = {**INVOICE, "invoice_number": "INV-7002", "ship_cost": None, "lines": [
+    {"matrix_id": 7, "color": "Cobalt", "size": "44R", "fit": "Slim", "quantity": 2, "unit_cost": 63.5, "price": 599.95}]}
+TAKEN = {**SECOND, "invoice_number": "112423"}  # already PO 853 for vendor 1
+
+
+def test_intake_batch_dry_run_is_a_summary_and_a_plan_file(writer, fake_api, tmp_path):
+    path = _invoice_file(tmp_path, [INVOICE, TAKEN, SECOND])
+    result = writer.intake_invoices(path, 1, 3)
+    assert fake_api.requests == [] and result["dry_run"] is True
+    rows = result["invoices"]
+    assert [r["invoice"] for r in rows] == ["INV-7001", "112423", "INV-7002"]
+    assert rows[0]["lines"] == 3 and rows[0]["units"] == 9 and rows[0]["cost"] == 238.5 and rows[0]["requests"] == 8
+    assert "853" in rows[1]["skipped"]
+    assert rows[2]["units"] == 2 and rows[2]["new_items"] == 1
+    assert result["new_items"] == ["Caravelli Cobalt 44R Slim", "Silk Tie Navy"]
+    plan = json.loads((tmp_path / "batch plan 1-3.json").read_text(encoding="utf-8"))
+    assert plan["confirm_code"] == result["confirm_code"] and [p["invoice"] for p in plan["invoices"]] == [
+        "INV-7001", "INV-7002"]
+    assert "body" not in json.dumps(result)  # no request bodies in the reply itself
+
+
+def test_intake_batch_code_depends_on_the_file_and_the_range(writer, tmp_path):
+    path = _invoice_file(tmp_path, [INVOICE, SECOND])
+    code = writer.intake_invoices(path, 1, 2)["confirm_code"]
+    assert writer.intake_invoices(path, 1, 1)["confirm_code"] != code
+    assert writer.intake_invoices(path, 1, 2)["confirm_code"] == code
+    _invoice_file(tmp_path, [INVOICE, {**SECOND, "lines": [{**SECOND["lines"][0], "quantity": 3}]}])
+    assert writer.intake_invoices(path, 1, 2)["confirm_code"] != code
+
+
+def test_intake_batch_sends_each_invoice_and_records_progress(writer, fake_api, write_switch, tmp_path):
+    turn_on(write_switch)
+    orders, items = iter(["900", "901"]), iter(["2501", "2502", "2503"])
+
+    def api(request):
+        path = request.url.path.split("/Account/12345/")[1]
+        if path == "Order.json" and request.method == "POST":
+            return httpx.Response(200, json={"Order": {"orderID": next(orders)}})
+        if path == "Item.json" and request.method == "POST":
+            return httpx.Response(200, json={"Item": {"itemID": next(items)}})
+        return httpx.Response(200, json={path.split("/")[0].removesuffix(".json"): {"ok": "1"}})
+
+    fake_api.handler = api
+    path = _invoice_file(tmp_path, [INVOICE, TAKEN, SECOND])
+    code = writer.intake_invoices(path, 1, 3)["confirm_code"]
+    result = writer.intake_invoices(path, 1, 3, dry_run=False, confirm_code=code)
+    assert result["finished"] is True
+    assert [(r["invoice"], r.get("order_id"), r.get("skipped") is not None) for r in result["invoices"]] == [
+        ("INV-7001", "900", False), ("112423", None, True), ("INV-7002", "901", False)]
+    saved = json.loads((tmp_path / "batch result 1-3.json").read_text(encoding="utf-8"))
+    assert saved["finished"] is True and len(saved["invoices"]) == 3
+    refs = [json.loads(r.content)["refNum"] for r in fake_api.requests
+            if r.method == "POST" and r.url.path.endswith("/Order.json")]
+    assert refs == ["INV-7001", "INV-7002"]
+
+
+def test_intake_batch_send_needs_the_matching_code(writer, fake_api, write_switch, tmp_path):
+    turn_on(write_switch)
+    path = _invoice_file(tmp_path, [INVOICE])
+    with pytest.raises(WriteRefused, match="confirm_code"):
+        writer.intake_invoices(path, 1, 1, dry_run=False)
+    with pytest.raises(WriteRefused, match="does not match"):
+        writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code="0000000000")
+    assert fake_api.requests == []
+
+
+def test_intake_batch_stops_when_an_invoice_changed(writer, fake_api, write_switch, tmp_path, monkeypatch):
+    turn_on(write_switch)
+    path = _invoice_file(tmp_path, [INVOICE, SECOND])
+    code = writer.intake_invoices(path, 1, 2)["confirm_code"]
+    real = writer._intake_signature
+    calls = {"n": 0}
+
+    def drifting(plan):
+        calls["n"] += 1
+        sig = real(plan)
+        return {**sig, "lines": sig["lines"] + [["something else", 1, "1.00", "1"]]} if calls["n"] > 2 else sig
+
+    monkeypatch.setattr(writer, "_intake_signature", drifting)
+    result = writer.intake_invoices(path, 1, 2, dry_run=False, confirm_code=code)
+    assert result["finished"] is False and "changed" in result["invoices"][0]["stopped"]
+    assert fake_api.requests == []
+
+
+@pytest.mark.parametrize("content, message", [
+    ({"not": "a list"}, "list of invoices"),
+    ([{**INVOICE, "order_id": 853}], "doesn't take: order_id"),
+    ([{**INVOICE, "vendor_id": None}], "vendor_id"),
+    ([{**INVOICE, "lines": []}], "no lines"),
+    ([{**INVOICE, "lines": [{"new_item": {"description": "Tie", "category_id": 116, "price": 1,
+                                          "new_brand": "Acme"}, "quantity": 1, "unit_cost": 1}]}], "new_brand"),
+])
+def test_intake_batch_file_rules(writer, fake_api, tmp_path, content, message):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    with pytest.raises(RuleViolation, match=message):
+        writer.intake_invoices(str(path))
+    assert fake_api.requests == []
+
+
+def test_intake_batch_refuses_an_invoice_intake_invoice_would_refuse(writer, tmp_path):
+    path = _invoice_file(tmp_path, [INVOICE, {**SECOND, "lines": [{**SECOND["lines"][0], "price": None}]}])
+    with pytest.raises(RuleViolation, match="#2 \\(INV-7002\\).*selling price"):
+        writer.intake_invoices(path, 1, 2)
+
+
+def test_server_checks_file_lines_like_intake_invoice(writer, tmp_path):
+    import server
+    path = _invoice_file(tmp_path, [{**INVOICE, "lines": [{"quantity": "two", "unit_cost": 1}]}])
+    with pytest.raises(RuleViolation, match="quantity"):
+        writer.intake_invoices(path, normalize=server._invoice_from_file)
