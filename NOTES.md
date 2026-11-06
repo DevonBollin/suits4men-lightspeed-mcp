@@ -815,3 +815,8 @@ tools the restructure needs. No real write was made.
 - `check_tools.py` calls every read tool over stdio against the live account (GET only, 29 calls, about 90 s).
   `check_tools.py --dry-runs` calls every write tool on real records, always with `dry_run=true`.
 - Unit tests: `.venv\Scripts\python.exe -m pytest` (715 tests).
+
+## Observed 2026-11-06: matrix description update does not rename items
+
+- `PUT ItemMatrix/7 {description: "Caravelli Suit"}` (update_matrix) changed the matrix record only. Snapshot compare 2026-11-06_000810 -> 2026-11-06_001608: 0 of its 400 items changed; item 1345 is still "Caravelli Beige 50S Classic". Same for matrix 10 (4 items). update_matrix's warning that Lightspeed renames every item is therefore wrong for the API; correct it. Untested: whether saving the matrix in the Lightspeed web UI regenerates item names, and whether a matrix price/cost PUT reaches items (by analogy, probably not).
+- Category moves through the API (move_category, 2026-11-06) keep items in the moved category; confirm codes for category writes are invalidated by any other category write, so moves/renames/deletes must be dry-run and sent one at a time.

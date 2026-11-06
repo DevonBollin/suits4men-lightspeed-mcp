@@ -580,8 +580,9 @@ def test_archive_po_rules(writer, fake_api, order_id, message):
 def test_matrix_rename_previews_every_item(writer):
     result = writer.update_matrix(7, description="Caravelli Suit")
     assert result["requests"][0]["body"] == {"description": "Caravelli Suit"}
-    renames = next(w for w in result["warnings"] if "renames all" in w)
-    assert "all 3 item(s)" in renames and "-> 'Caravelli Suit Black 42R Slim'" in renames
+    renames = next(w for w in result["warnings"] if "does not rename" in w)
+    assert "3 item(s)" in renames and "rename_matrix_items" in renames
+    assert "-> 'Caravelli Suit Black 42R Slim'" in renames
 
 
 def test_matrix_price_keeps_other_levels_and_shows_every_value_items_would_get(writer, reads, three_levels):

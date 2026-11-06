@@ -76,6 +76,8 @@ DRY_RUNS = [
     # third real write).
     ("move_items_into_matrix", {"matrix_id": 7, "items": [{"item_id": 2335, "color": "Burgundy", "size": "54L",
                                                            "fit": "Classic"}]}),
+    # Matrix 7 was renamed "Caravelli Suit" on 2026-11-06; about 330 of its items still carry the old name.
+    ("rename_matrix_items", {"matrix_id": 7}),
     # Five of the items without a custom SKU (Stacy Adams shoes); the SKUs are picked automatically.
     ("assign_custom_skus", {"items": [{"item_id": i} for i in (2322, 2323, 2324, 2325, 2326)]}),
     # Only to show the request: 1345 has stock 0 and is on no open PO.

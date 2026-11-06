@@ -683,6 +683,19 @@ def move_items_into_matrix(
 
 
 @write_tool
+def rename_matrix_items(
+    matrix_id: Annotated[int, Field(description="The matrix whose items' names to rebuild.")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Rebuild the names of a matrix's active items as '<matrix description> <color> <size> <fit>',
+    e.g. after update_matrix changed the description (through the API, Lightspeed renames only the
+    matrix, not its items). Up to 100 items per call, lowest item IDs first; call again for the rest.
+    Only the description is sent; attribute values, prices, cost, SKUs and stock stay as they are."""
+    return run(lambda w: w.rename_matrix_items(matrix_id, dry_run, confirm_code), writer)
+
+
+@write_tool
 def assign_custom_skus(
     items: Annotated[list[SkuAssignment], Field(description="Items without a SKU, each with a SKU or none to take the next free one (max 100).")],
     dry_run: DryRun = True,

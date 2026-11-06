@@ -250,6 +250,7 @@ across several entries and switched over atomically. See
 | `add_po_lines` | `POST OrderLine.json` per new line on an open PO | Receive anything |
 | `receive_po_lines` | `PUT OrderLine/<id>.json` with the line's new `numReceived` total | Change stock (see below) |
 | `move_items_into_matrix` | `PUT Item/<id>.json` per item: its matrix and Color/Size/Fit, plus (unless told not to) the matrix's description pattern, category, manufacturer and vendor | Send prices, cost, SKU or stock |
+| `rename_matrix_items` | `PUT Item/<id>.json` per item, up to 100 per call: only the description, rebuilt as `<matrix description> <color> <size> <fit>` | Send anything but the description |
 | `assign_custom_skus` | `PUT Item/<id>.json` per item with only `customSku`, for items that have none; empty ones get the next free SKU | Replace an existing SKU |
 | `archive_item` | `DELETE Item/<id>.json` for **one** item with stock exactly 0 and on no open PO (Lightspeed archives on DELETE) | Archive a matrix, or an item with stock |
 | `archive_items` | The same `DELETE` for up to 100 items in one approval, each with `archive_item`'s checks | Archive a matrix; (until a first archive is checked) more than one item |
@@ -400,10 +401,13 @@ out, like all customer data).
 
 #### Updating a matrix
 
-Lightspeed applies a matrix's description, category, brand and vendor to
-**every item in it** ("Shared values"). A new description renames all of them
-('Caravelli Suit Black 42R Slim'). The dry run says how many items each change
-reaches and previews the new names. Price and default cost are defaults for new
+Lightspeed's help says a matrix's description, category, brand and vendor are
+shared by every item in it ("Shared values"). Through the API that is not so for
+the description: renaming matrix 7 to "Caravelli Suit" on 2026-11-06 changed the
+matrix record only, and its 400 items kept their names (NOTES.md). After a
+matrix rename, `rename_matrix_items` rebuilds the items' names
+('Caravelli Suit Black 42R Slim'), 100 items per approval. The dry run of
+`update_matrix` says how many items a change concerns and previews the names. Price and default cost are defaults for new
 items ("Default values"); Lightspeed's help says existing items keep their own
 unless someone clicks Reset Items To Defaults, which is not confirmed for the
 API, so the dry run also shows what the items sell at today. Take a snapshot

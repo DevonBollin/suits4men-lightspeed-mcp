@@ -8,6 +8,7 @@ Each public method of InventoryWriter is one write tool (server.py describes the
   add_po_lines          POST OrderLine.json, per line   new lines on an open purchase order
   receive_po_lines      PUT  OrderLine/<id>.json     mark quantities as received on PO lines
   move_items_into_matrix  PUT Item/<id>.json, per item   put existing items into a matrix with Color/Size/Fit
+  rename_matrix_items   PUT  Item/<id>.json, per item   rebuild matrix items' names from the matrix description
   assign_custom_skus    PUT  Item/<id>.json, per item   give items without a SKU their own one
   archive_item          DELETE Item/<id>.json        archive one item (only with stock 0); never a matrix
 
@@ -1227,6 +1228,51 @@ class InventoryWriter:
 
         return self._run("move_items_into_matrix", dry_run, confirm_code, build)
 
+    # ---- 5b. rebuild matrix items' names ----------------------------------------------------------
+
+    def rename_matrix_items(self, matrix_id: int, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Give a matrix's active items the name the store's pattern gives them: '<matrix description>
+        <color> <size> <fit>'. A matrix description changed through the API does not rename its items
+        (seen 2026-11-06, matrix 7), so this does, up to MAX_REQUESTS_PER_CALL items per approval, the
+        lowest item IDs first; call again for the rest. Only the description is sent."""
+
+        def build() -> Plan:
+            matrix = self.reader._matrix_record(int(matrix_id))
+            if matrix is None:
+                raise RuleViolation(f"Refused: matrix {matrix_id} was not found (or can't be read).")
+            if fmt.flag(matrix.get("archived")):
+                raise RuleViolation(f"Refused: matrix {matrix_id} is archived.")
+            matrix_desc = fmt.text(matrix.get("description")) or ""
+            if not matrix_desc:
+                raise RuleViolation(f"Refused: matrix {matrix_id} has no description to build names from.")
+            children, _ = self.client.get_all("Item.json", {
+                "itemMatrixID": str(int(matrix_id)), "load_relations": relations("ItemAttributes")})
+            pending = []
+            for child in sorted(children, key=lambda c: int(c.get("itemID") or 0)):
+                if fmt.flag(child.get("archived")):
+                    continue
+                old = fmt.text(child.get("description")) or ""
+                new = " ".join(p for p in (matrix_desc, *intake.attribute_values(child)) if p)
+                if new != old:
+                    pending.append((child, old, new))
+            if not pending:
+                raise RuleViolation(f"Refused: nothing to rename; every active item of matrix {matrix_id} "
+                                    f"'{matrix_desc}' is already named '<matrix description> <color> <size> <fit>'.")
+            batch = pending[:MAX_REQUESTS_PER_CALL]
+            requests = [PlannedRequest(f"{item_label(child)}: description '{old}' -> '{new}'", "PUT",
+                                       f"Item/{child.get('itemID')}.json", {"description": new})
+                        for child, old, new in batch]
+            warnings = []
+            left = len(pending) - len(batch)
+            if left:
+                warnings.append(f"{left} more item(s) in this matrix still need renaming: call again after this one.")
+            summary = (f"Rename {len(batch)} of the {len(pending)} active item(s) in matrix {matrix_id} '{matrix_desc}' "
+                       "whose name doesn't follow '<matrix description> <color> <size> <fit>'. Only the description "
+                       "is sent: attribute values, prices, cost, SKUs and stock stay as they are.")
+            return Plan("rename_matrix_items", summary, requests, warnings)
+
+        return self._run("rename_matrix_items", dry_run, confirm_code, build)
+
     # ---- 6. give items without a SKU their own one ---------------------------------------------
 
     def assign_custom_skus(self, items: list[dict], dry_run: bool = True, confirm_code: str | None = None) -> dict:
@@ -2058,10 +2104,11 @@ class InventoryWriter:
                         examples.append(f"'{fmt.text(child.get('description'))}' -> '{new_child}'")
                     custom = [c for c in children if fmt.text(c.get("description")) != " ".join(
                         p for p in (current_desc, *intake.attribute_values(c)) if p)]
-                    warnings.append(f"Lightspeed renames all {n} item(s) in the matrix to '<description> <color> <size> "
-                                    f"<fit>', e.g. " + "; ".join(examples) + "."
+                    warnings.append(f"Through the API, Lightspeed does not rename the matrix's {n} item(s) (seen "
+                                    "2026-11-06): they keep their names until rename_matrix_items gives them "
+                                    f"'<description> <color> <size> <fit>', e.g. " + "; ".join(examples) + "."
                                     + (f" {len(custom)} of them have a description that doesn't follow the pattern "
-                                       "today and would be renamed too." if custom else ""))
+                                       "today." if custom else ""))
 
             for value, key, label, check in (
                     (category_id, "categoryID", "category", lambda v: self._active_category_path(v)),

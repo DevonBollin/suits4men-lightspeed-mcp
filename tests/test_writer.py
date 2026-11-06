@@ -638,3 +638,29 @@ def test_archive_rules(writer, fake_api, item_id, message):
     with pytest.raises(RuleViolation, match=message):
         call(writer, "archive_item", item_id=item_id)
     assert fake_api.requests == []
+
+
+# ---- rename_matrix_items ---------------------------------------------------------------------------------------
+
+
+def test_rename_rebuilds_active_items_names_from_the_matrix(writer, reads, fake_api):
+    reads.data["ItemMatrix"][0]["description"] = "Caravelli Suit"
+    result = writer.rename_matrix_items(7)
+    assert [r["path"].rsplit("/", 1)[-1] for r in result["requests"]] == ["1345.json", "1346.json", "1644.json"]
+    assert [r["body"] for r in result["requests"]] == [{"description": "Caravelli Suit Beige 50S Classic"},
+                                                       {"description": "Caravelli Suit Black 40R Classic"},
+                                                       {"description": "Caravelli Suit Black 42R Slim"}]
+    assert all(r["method"] == "PUT" for r in result["requests"])
+    assert "3 of the 3" in result["summary"]
+    assert fake_api.requests == []  # a dry run sends nothing; the archived item 1700 is left alone
+
+
+def test_rename_refuses_when_every_name_already_follows_the_pattern(writer):
+    with pytest.raises(RuleViolation, match="nothing to rename"):
+        writer.rename_matrix_items(7)
+
+
+def test_rename_sends_only_descriptions(writer, reads):
+    reads.data["ItemMatrix"][0]["description"] = "Caravelli Suit"
+    for request in writer.rename_matrix_items(7)["requests"]:
+        assert set(request["body"]) == {"description"}
