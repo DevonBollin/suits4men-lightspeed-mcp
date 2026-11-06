@@ -12,10 +12,11 @@ Status: working sketch. Items marked **TBD** or **Confirm** are open.
 2. Every matrix uses one of the store's **matrix types** (attribute sets, §2). Each garment type is assigned exactly one matrix type in its definition (§4).
 3. **Color** and **Fit** values use the vendor's own naming. No normalization to store terms.
 4. **Size** values use a fixed store format per garment type (§4). Size is the one attribute with a store-defined grammar.
-5. **No 3-piece items.** Every 3-piece suit or tuxedo is stored as a 2pc item plus a vest item, regardless of vendor or brand. "3-piece" exists only at the register, as two items sold together.
-   - Vendor sells the vest separately → received as 2pc and vest, as invoiced.
-   - Vendor sells 3pc as one SKU → the slip line is expanded at intake into one 2pc item and one vest item, with the invoiced cost split between them (§11.2a).
-   - Vests are sized by jacket size (`40R`) and use the same Color and Fit values as the line's suits, so a suit and its vest match one to one.
+5. **3-piece items (revised 2026-11-06, owner agreed).** A 3-piece bought as one SKU is stored as one 3pc item, in its line's 3pc matrix (`{Line} 3pc Suit`), and sold as one line at the 3pc price. Reason: the store rings 3-pieces as one item. In the 12 months to 2026-11-06, 696 Caravelli suits sold and only 13 sales carried a vest line, while 75% of the Caravelli suits bought were 3pc; split into suit + vest at intake, the vests would never leave stock in Lightspeed. Caravelli prices: 2pc $299.99, 3pc $319.99 at the register.
+   - Vendor sells 3pc as one SKU → received as one 3pc item at the invoiced cost. No cost split at intake.
+   - Vendor sells 2pc and vest separately → received as 2pc and vest, as invoiced.
+   - A 3pc sold without its vest, or its vest sold alone, breaks it: 3pc item −1, 2pc item +1, vest item +1 (§12.1). The cost split (§11.2a) applies only then.
+   - Vests are sized by jacket size (`40R`) and use the same Color and Fit values as the line's suits, so a suit, its vest and its 3pc match one to one.
    - No assembly matrices.
 6. Pants are separate items with their own matrices. All pants are stocked uncut; pant size is waist only.
 7. **Matrix boundary:** one matrix = one vendor line (fabric family) × one garment type. Each matrix therefore has exactly one brand, one vendor, one category, one default price, and one default cost. Shoes are the exception in form: one matrix per style (§7).
@@ -227,7 +228,7 @@ Size ranges are the store's full carried range. A given matrix uses only the sub
 | Garment word | Vest; Tuxedo Vest; Satin Vest |
 | Standard tags | As the related line |
 | Related types | Suits (§4.1), Tuxedos (§4.2): identical Color, Size, Fit values so a suit and its vest match one to one |
-| Notes | Vests from vendor 3pc SKUs and vests sold separately go to the same matrix |
+| Notes | Vests sold separately and vests left from broken 3pcs go to the same matrix; vests inside a 3pc are part of the 3pc item (§1.5) |
 
 ### 4.6 Casual Vests
 
@@ -474,7 +475,7 @@ Disabled **without** items (no action): Alain Dupetit, Atica Brand, Bernardi of 
 
 | Matrix | Category | Matrix default price | Observed state |
 |---|---|---|---|
-| Caravelli | Suits / Suit | $61.21 | Working Color/Size/Fit matrix, ~470 items at $599.95. **Default price is wrong** (looks like a cost); "Reset Items To Defaults" would reprice every item. Fit values: Classic, Slim. Holds 2pc and 3pc mixed with no distinction in item names. Under §1.5 the suit items stay as Caravelli Suit; vests from 3pc stock are counted into Caravelli Vest (§7.5). Navy (11) and Midnight Blue (76) are both genuine, distinct San Malone colors. "Navy-Str" (1 item) belongs in a separate stripe line. "Caravelli Navy 42R Slim" exists twice (Custom SKU 2740, 5919). |
+| Caravelli | Suits / Suit | $61.21 | Working Color/Size/Fit matrix, ~470 items at $599.95. **Default price is wrong** (looks like a cost); "Reset Items To Defaults" would reprice every item. Fit values: Classic, Slim. Holds 2pc and 3pc mixed with no distinction in item names. Under §1.5 (revised 2026-11-06) the suit items stay as Caravelli Suit (2pc); 3pcs in stock (with their vest) are counted into Caravelli 3pc Suit. Navy (11) and Midnight Blue (76) are both genuine, distinct San Malone colors. "Navy-Str" (1 item) belongs in a separate stripe line. "Caravelli Navy 42R Slim" exists twice (Custom SKU 2740, 5919). |
 | Giorgio Fiorelli | Suits / Suit | $549.95 | No items visible in export; empty or archived |
 | Angelo Rossi | Suits / Suit | $549.95 | Appears color-only (no size/fit) |
 | Caravelli Tux | Suits / Tuxedos | $549.95 | Appears color-only; items at $599.95 |
@@ -511,7 +512,8 @@ Matrix descriptions follow the naming rules in §2. Vendor codes are listed for 
 
 | Matrix description | Brand | Vendor | Vendor codes | Fits (vendor names) |
 |---|---|---|---|---|
-| Caravelli Suit | Caravelli | San Malone | TBD (no catalog) | Classic, Slim — existing matrix; vests from its 3pc stock move to Caravelli Vest |
+| Caravelli Suit | Caravelli | San Malone | `S602512H/N`, `S600512H/N` (2pc) | Classic, Slim — existing matrix; 2pc only |
+| Caravelli 3pc Suit | Caravelli | San Malone | `S602512U/V`, `S600512U/V`, `911012V121`, `902512V121` | Classic, Slim — 3pc as one item (§1.5, §7.2) |
 | Rivelino Suit | Rivelino | Renoir Fashions | `RHC100-{1,2,3,4,19}` | Classic (`CL`), Modern (`MD`) |
 | Alessandro Vitello Wool Suit | Alessandro Vitello | Renoir Fashions | `508-*`, `555-3` | Classic, Slim |
 | Alessandro Vitello Wool Blend Suit | Alessandro Vitello | Renoir Fashions | `557-1` | Slim only (70/30 wool-poly) |
@@ -545,7 +547,7 @@ Open:
 
 ### 7.2 Vendors that ship 3pc as one SKU
 
-These are not matrices. Under §1.5, each vendor 3pc SKU is expanded at intake into the line's suit matrix and its vest matrix (§7.5).
+Under §1.5 (revised 2026-11-06), each vendor 3pc SKU is received into its line's 3pc matrix: `{Line} 3pc Suit` (Suits / Suit, Color/Size/Fit, the same values as the line's suit matrix). The suit and vest matrices below take broken 3pcs and pieces bought separately. Caravelli is set up; the other lines get theirs in their vendor's pass.
 
 | Vendor 3pc SKU | Suit matrix | Vest matrix |
 |---|---|---|
@@ -555,7 +557,7 @@ These are not matrices. Under §1.5, each vendor 3pc SKU is expanded at intake i
 | Carlo Lusso `C67901-*` ("2BV No P+Vest") | Carlo Lusso Suit | Carlo Lusso Vest |
 | Bertolini `B66050-*`, `B66051-1A` ("2BV No P+Vest") | Bertolini Suit | Bertolini Vest |
 | Giorgio Fiorelli Oscar Tux+Vest `G47815-*`, `G45001-1`, `G79505-*` | Giorgio Fiorelli Oscar Tuxedo | Giorgio Fiorelli Tuxedo Vest |
-| Caravelli 3pc (San Malone; also sells vest separately) | Caravelli Suit | Caravelli Vest |
+| Caravelli 3pc (San Malone `S602512U/V`, `S600512U/V`, West End `911012V121`, `902512V121`; also sells vest separately) → **Caravelli 3pc Suit** | Caravelli Suit | Caravelli Vest |
 
 The suit component must be the same garment as the vendor's 2pc in that fabric; **Confirm** per vendor (§13).
 
@@ -612,7 +614,7 @@ The Renoir suffix (`FD`, `DB`, `Notch`, `Peak`, `Shawl`) identifies the garment 
 | Alessandro Vitello Vest | Suit Vests | Renoir Fashions | `508-*` | Classic fit; Regular and Long on some colors |
 | Alessandro Vitello Stretch Vest | Suit Vests | Renoir Fashions | `508B-*` | Classic fit |
 | Renoir Vest | Suit Vests | Renoir Fashions | `201-*`, `202-*`, `203-*`, `207-*` | Classic fit |
-| Caravelli Vest | Suit Vests | San Malone | TBD | From 3pc SKUs and vests sold separately |
+| Caravelli Vest | Suit Vests | San Malone | `V600515S07` | Vests sold separately; vests from broken 3pcs |
 | Renoir Satin Vest | Tux Vests | Renoir Fashions | `Satin-1` |   |
 | Pellagio Puffer Vest | Casual Vests | Renoir Fashions | `PF21-12` | Alpha S–2XL |
 | Mantoni Vest | Suit Vests | Gruppo Bravo | `M40901-*`, `M46306-*` | From 3pc SKUs and "Suit Vest" |
@@ -853,7 +855,7 @@ Which documents each vendor ships with the goods: **TBD** (§13).
 
 ### 11.2a Cost split for vendor 3pc SKUs
 
-The vendor invoices one cost for a 3pc; Lightspeed needs a cost on the suit item and the vest item. The two always sum to the invoiced cost. Allocation, in order of preference:
+Since 2026-11-06 a 3pc is received whole at its invoiced cost (§1.5). The split below is used only when a 3pc is broken into a 2pc and a vest (§12.1): the two pieces' costs sum to the 3pc's cost. Allocation, in order of preference:
 
 1. Suit = the vendor's own 2pc cost for that fabric; vest = the remainder.
 2. If the vendor has no 2pc price for that fabric: vest = the vendor's separate vest price; suit = the remainder.
@@ -892,12 +894,14 @@ Lightspeed's purchase order import accepts a file of up to 500 lines, matches ex
 
 ### 12.1 Breaking a suit
 
-Suit size is the jacket size; pant size is not tracked on the suit item. Since a 3-piece is always a suit item plus a vest item (§1.5), selling a suit without its vest, or a vest alone, is an ordinary sale with no adjustment. The remaining cases are inventory adjustments on items that already exist; Claude performs them when staff describe what happened.
+Suit size is the jacket size; pant size is not tracked on the suit item. A 3-piece is one 3pc item (§1.5); staff ring what leaves the store, and the cases below are inventory adjustments on items that already exist. Claude performs them when staff describe what happened, or when a check finds a 2pc or vest item below zero while the 3pc of the same Color/Size/Fit has stock.
 
 | Case | Adjustment |
 |---|---|
 | Pants swapped between two suits to fit a customer | None. Both jackets keep their sizes, so counts stay correct. The suit left on the rack carries non-standard pants. |
 | Jacket or pants sold alone from a 2pc | Suit item −1; the leftover piece +1 in its line's separates matrix (e.g. pants into `{Brand} Dress Pants` at its waist). |
+| 3pc sold as a 2pc (vest stays) | 3pc item −1, 2pc item +1 (then sold), vest item +1. Costs per §11.2a. |
+| Vest sold alone from a 3pc | 3pc item −1, vest item +1 (then sold), 2pc item +1. Costs per §11.2a. |
 
 Requirements and limits:
 
@@ -943,7 +947,7 @@ The store does not rent. No rental tracking.
 
 - Create the custom matrix attribute set `Color/Size/Width` for shoes (§2 Matrix types).
 - Caravelli matrix default price: $61.21 → $599.95.
-- Caravelli: count the vests in current 3pc stock into Caravelli Vest; the suit items remain in the Caravelli matrix (renamed Caravelli Suit).
+- Caravelli: count current 3pc stock (suit with its vest) into Caravelli 3pc Suit; 2pcs remain in the Caravelli matrix (renamed Caravelli Suit); loose vests into Caravelli Vest.
 - Merge duplicate items (Caravelli Navy 42R Slim; Eisenberg Black 40S ×3, 40XL, 48XL, 52XL).
 - Vendor and brand name cleanup per §5: merge duplicate vendor records (Gruppo Bravo, L.A. Gibbs, PB Aristo, Jade Eastern Trading, MM Fashion); remove the trailing space in `Paris By Night `; repoint items on disabled records.
 - Remove the 603 vendor-catalog vendors by turning off unneeded product industries, and disable the `TEST` record (§5.4).
@@ -1152,7 +1156,7 @@ Rules for every disposition:
 
 | Current item(s) | Retail | Target matrices | Disposition |
 |---|---|---|---|
-| Caravelli `{Color} {Size} {Fit}` (~470 items, existing matrix) | $599.95 | Caravelli Suit (existing matrix, renamed); Caravelli Vest | **Split**: suit items stay; vests from 3pc stock counted into Caravelli Vest; fix default price first |
+| Caravelli `{Color} {Size} {Fit}` (~470 items, existing matrix) | $599.95 | Caravelli Suit (existing matrix, renamed); Caravelli 3pc Suit; Caravelli Vest | **Split**: 2pc items stay; 3pcs counted into Caravelli 3pc Suit; loose vests into Caravelli Vest; fix default price first |
 | Caravelli Navy 42R Slim ×2 (Custom SKU 2740, 5919) | $599.95 | Caravelli Suit | Merge into one item |
 | Caravelli Suits (generic) | $599.95 | Caravelli Suit; Caravelli Vest | Migrate |
 | Pronto Moda – 100% Wool (brand Caravelli) | $699.95 | **TBD** — separate San Malone wool line? | TBD |
