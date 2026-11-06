@@ -776,7 +776,7 @@ def create_purchase_order(
     (so one invoice can't be entered twice). Lines are added with add_po_lines; for a whole invoice,
     intake_invoice does everything in one approval."""
     return run(lambda w: w.create_purchase_order(vendor_id, ref_num, ship_cost, other_cost, dry_run, confirm_code,
-                                                 [i.model_dump() for i in incidentals or []]), writer)
+                                                 [i.model_dump() for i in incidentals or []], replace), writer)
 
 
 @write_tool
@@ -869,6 +869,7 @@ def intake_invoice(
     order_id: Annotated[int | None, Field(description="An existing unfinished PO this document belongs to; empty = create one.")] = None,
     mark_received: Annotated[bool, Field(description="True (default): the goods are here; mark each line received and put the PO in Check In.")] = True,
     save_vendor_numbers: Annotated[bool, Field(description="Save each line's vendor number on its item, unless the item already has one for this vendor. Shared style codes are saved on every item they're printed for.")] = True,
+    replace: Annotated[bool, Field(description="Only with order_id, to correct a document already entered on that PO (nothing checked in yet): the PO's lines become exactly the document's (quantity and received = the line's quantity), and PO lines the document no longer has are removed.")] = False,
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:
@@ -887,7 +888,7 @@ def intake_invoice(
                                           ship_cost, other_cost, order_id, mark_received, save_vendor_numbers,
                                           dry_run, confirm_code,
                                           new_vendor.model_dump() if new_vendor else None, allow_similar_names,
-                                          [i.model_dump() for i in incidentals or []]),
+                                          [i.model_dump() for i in incidentals or []], replace),
                writer)
 
 
@@ -905,7 +906,7 @@ def _invoice_from_file(invoice: dict) -> dict:
 
 @write_tool
 def intake_invoices(
-    file: Annotated[str, Field(description="Full path on this computer of a .json file: a list of invoices, each an object of intake_invoice's arguments (vendor_id, invoice_number, invoice_date, lines, ship_cost, other_cost, incidentals, mark_received, save_vendor_numbers).")],
+    file: Annotated[str, Field(description="Full path on this computer of a .json file: a list of invoices, each an object of intake_invoice's arguments (vendor_id, invoice_number, invoice_date, lines, ship_cost, other_cost, incidentals, mark_received, save_vendor_numbers, and order_id with replace to correct an entered PO).")],
     first: Annotated[int, Field(description="Position in the file of the first invoice in this batch (1 = the first).")] = 1,
     count: Annotated[int, Field(description="Invoices in this batch (1-25).")] = 20,
     dry_run: DryRun = True,
@@ -919,7 +920,8 @@ def intake_invoices(
     sent, each invoice's plan is rebuilt just before it goes and must do the same as at the dry run;
     the send stops at the first difference or failure. Progress goes to '{file} result {first}-{last}.json'
     and the write log (each invoice logged as intake_invoice). New vendors, new brands and existing POs
-    go through intake_invoice. Stock changes only when the user clicks Add Received To Inventory."""
+    go through intake_invoice. An invoice may carry order_id with replace=true to correct the PO it was already
+    entered on (see intake_invoice). Stock changes only when the user clicks Add Received To Inventory."""
     return run(lambda w: w.intake_invoices(file, first, count, dry_run, confirm_code, _invoice_from_file), writer)
 
 

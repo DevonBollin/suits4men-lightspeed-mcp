@@ -54,7 +54,7 @@ MAX_INVOICE_LINES = 100  # one invoice; each line can need up to 3 requests (ite
 MAX_BATCH_INVOICES = 25  # intake_invoices: invoices in one approval
 # The intake_invoice arguments an invoice in an intake_invoices file may have (no new vendors or existing POs).
 INTAKE_FILE_KEYS = frozenset({"vendor_id", "invoice_number", "invoice_date", "lines", "ship_cost", "other_cost",
-                              "incidentals", "mark_received", "save_vendor_numbers"})
+                              "incidentals", "mark_received", "save_vendor_numbers", "order_id", "replace"})
 
 
 # ---- the plan: exactly what would be sent ---------------------------------------------------
@@ -1790,6 +1790,7 @@ class InventoryWriter:
         new_vendor: dict | None = None,
         allow_similar_names: bool = False,
         incidentals: list[dict] | None = None,
+        replace: bool = False,
         _plan_only: bool = False,
     ) -> dict:
         """See intake.py for how lines are matched. The plan, in order: a new vendor and brands if the
@@ -1806,6 +1807,9 @@ class InventoryWriter:
             if (vendor_id is None) == (new_vendor is None):
                 raise RuleViolation("Refused: give vendor_id for an existing vendor, or new_vendor for one Lightspeed "
                                     "doesn't have yet (not both).")
+            if replace and (order_id is None or not mark_received):
+                raise RuleViolation("Refused: replace re-enters a document onto the PO it was entered on: it needs "
+                                    "order_id and mark_received=true.")
             warnings: list[str] = []
             requests: list[PlannedRequest] = []
 
@@ -2000,7 +2004,29 @@ class InventoryWriter:
                 existing = [line for line in on_po if str(line.get("itemID")) == item_ref]
                 if len(existing) > 1:
                     raise RuleViolation(f"Refused: line {m.number}'s item is on {len(existing)} lines of {po_text}.")
-                if existing:
+                if existing and replace:
+                    # The document is the PO's whole content: the line becomes exactly what the document says.
+                    line = existing[0]
+                    ordered = fmt.integer(line.get("quantity")) or 0
+                    received = fmt.integer(line.get("numReceived")) or 0
+                    if fmt.integer(line.get("checkedIn")) or 0:
+                        raise RuleViolation(f"Refused: PO line {line.get('orderLineID')} ({item_label(m.item)}) has "
+                                            "goods checked in; a PO that has been checked in is not re-entered.")
+                    body, changes = {}, []
+                    if ordered != qty:
+                        body["quantity"] = str(qty)
+                        changes.append(f"ordered {ordered} -> {qty}")
+                    if received != qty:
+                        body["numReceived"] = str(qty)
+                        changes.append(f"received {received} -> {qty}")
+                    if abs(float(cost) - (fmt.number(line.get("originalPrice") or line.get("price")) or 0)) > 0.001:
+                        body.update(price=cost, originalPrice=cost)
+                        changes.append(f"unit cost {line.get('originalPrice')} -> {cost}")
+                    if body:
+                        requests.append(PlannedRequest(f"line {m.number}: PO line {line.get('orderLineID')}: "
+                                                       + "; ".join(changes), "PUT",
+                                                       f"OrderLine/{line.get('orderLineID')}.json", body))
+                elif existing:
                     line = existing[0]
                     ordered = fmt.integer(line.get("quantity")) or 0
                     received = fmt.integer(line.get("numReceived")) or 0
@@ -2031,7 +2057,25 @@ class InventoryWriter:
                         + f" at {cost}" + (", received" if mark_received else ""), "POST", "OrderLine.json",
                         {"orderID": order_ref, "itemID": item_ref, "quantity": str(qty), "price": cost,
                          "originalPrice": cost, "numReceived": str(qty) if mark_received else "0"}))
-            if order_id is not None:
+            if replace:  # lines the document no longer has are removed (their values go to the write log)
+                invoiced = set(item_refs.values())
+                gone = [line for line in on_po if str(line.get("itemID")) not in invoiced]
+                gone_items = self._items_by_id([str(line.get("itemID")) for line in gone]) if gone else {}
+                for line in gone:
+                    item = gone_items.get(str(line.get("itemID"))) or {"itemID": line.get("itemID")}
+                    if fmt.integer(line.get("checkedIn")) or 0:
+                        raise RuleViolation(f"Refused: PO line {line.get('orderLineID')} ({item_label(item)}) has goods "
+                                            "checked in; a PO that has been checked in is not re-entered.")
+                    before = {k: line.get(k) for k in ("orderLineID", "orderID", "itemID", "quantity", "price",
+                                                       "originalPrice", "numReceived", "checkedIn")}
+                    requests.append(PlannedRequest(f"remove PO line {line.get('orderLineID')}: "
+                                                   f"{fmt.integer(line.get('quantity'))} x {item_label(item)} at "
+                                                   f"{line.get('price')} (not on the document now)", "DELETE",
+                                                   f"OrderLine/{line.get('orderLineID')}.json", None, before=before))
+                if gone:
+                    warnings.append(f"{len(gone)} line(s) on {po_text} are removed: the document no longer has them. "
+                                    "Lightspeed deletes PO lines for good; their values are saved in the write log.")
+            elif order_id is not None:
                 invoiced = set(item_refs.values())
                 missing = [line for line in on_po if str(line.get("itemID")) not in invoiced
                            and (fmt.integer(line.get("quantity")) or 0) > (fmt.integer(line.get("checkedIn")) or 0)
@@ -2092,7 +2136,7 @@ class InventoryWriter:
             extra = sorted(set(invoice) - INTAKE_FILE_KEYS)
             if extra:
                 raise RuleViolation(f"Refused: invoice {number} in the file has fields intake_invoices doesn't take: "
-                                    f"{', '.join(extra)}. New vendors and existing POs go through intake_invoice.")
+                                    f"{', '.join(extra)}. New vendors go through intake_invoice.")
             if invoice.get("vendor_id") is None or not rules.clean(invoice.get("invoice_number")):
                 raise RuleViolation(f"Refused: invoice {number} in the file needs vendor_id and invoice_number.")
             if not isinstance(invoice.get("lines"), list) or not invoice["lines"]:
@@ -2119,14 +2163,18 @@ class InventoryWriter:
             m = NEW_REF.fullmatch(ref)
             lines.append([new_names.get(m.group(1)) if m else names.get(ref, f"item {ref}"), body.get("quantity"),
                           body.get("price"), body.get("numReceived")])
+        edits = sorted(([r.method, r.path, r.body] for r in plan.requests
+                        if r.path.startswith("OrderLine/") and r.method in ("PUT", "DELETE")),
+                       key=lambda x: json.dumps(x, default=str))
         return {"order": [r.body for r in plan.requests if r.method == "POST" and r.path == "Order.json"],
                 "header": [r.body for r in plan.requests if r.method == "PUT" and r.path.startswith("Order/")],
                 "lines": sorted(lines, key=lambda x: json.dumps(x, default=str)),
+                "edits": edits,
                 "new_items": sorted(n for n in new_names.values() if n)}
 
     @staticmethod
     def _signature_core(sig: dict) -> dict:
-        return {k: sig[k] for k in ("order", "header", "lines")}
+        return {k: sig.get(k) for k in ("order", "header", "lines", "edits")}
 
     def _intake_batch(self, data: list[dict], first: int, count: int) -> list[dict]:
         chosen = data[first - 1:first - 1 + count]
@@ -2135,7 +2183,15 @@ class InventoryWriter:
         entries, problems = [], []
         for number, invoice in enumerate(chosen, first):
             ref = rules.clean(invoice.get("invoice_number"))
-            taken = self._ref_taken(invoice["vendor_id"], ref)
+            if invoice.get("order_id") is not None:  # re-entered onto its own PO: the PO must carry this number
+                order = self._get_record(f"Order/{int(invoice['order_id'])}.json", "Order") or {}
+                if (fmt.text(order.get("refNum")) or "").lower() != ref.lower():
+                    problems.append(f"#{number} ({ref}): purchase order {invoice['order_id']} has reference "
+                                    f"{fmt.text(order.get('refNum')) or 'blank'}, not {ref}.")
+                    continue
+                taken = None
+            else:
+                taken = self._ref_taken(invoice["vendor_id"], ref)
             if taken:
                 entries.append({"n": number, "invoice": ref, "skip": f"already purchase order {taken.get('orderID')}"})
                 continue
@@ -2149,8 +2205,12 @@ class InventoryWriter:
                 continue
             for r in plan.requests:
                 self.writes.check("intake_invoice", r.method, NEW_REF.sub("0", r.path), r.body)
+            invoice_lines = invoice.get("lines") or []
             entries.append({"n": number, "invoice": ref, "date": invoice.get("invoice_date"), "plan": plan,
-                            "sig": self._intake_signature(plan)})
+                            "sig": self._intake_signature(plan), "line_count": len(invoice_lines),
+                            "units": sum(int(line.get("quantity") or 0) for line in invoice_lines),
+                            "cost": sum(int(line.get("quantity") or 0) * float(line.get("unit_cost") or 0)
+                                        for line in invoice_lines)})
         if problems:
             raise RuleViolation("Refused: some invoices can't be entered as they are. " + " ".join(problems[:10])
                                 + (f" ({len(problems) - 10} more)" if len(problems) > 10 else ""))
@@ -2233,11 +2293,10 @@ class InventoryWriter:
                 rows.append({"n": e["n"], "invoice": e["invoice"], "skipped": e["skip"]})
                 continue
             plan, sig = e["plan"], e["sig"]
-            units = sum(int(line[1] or 0) for line in sig["lines"])
-            cost = sum(int(line[1] or 0) * float(line[2] or 0) for line in sig["lines"])
+            units, cost = e["units"], e["cost"]  # the document's own lines (a re-entry edits PO lines instead)
             for name in sig["new_items"]:
                 new_items.setdefault(name, e["invoice"])
-            rows.append(fmt.prune({"n": e["n"], "invoice": e["invoice"], "date": e["date"], "lines": len(sig["lines"]),
+            rows.append(fmt.prune({"n": e["n"], "invoice": e["invoice"], "date": e["date"], "lines": e["line_count"],
                                    "units": units, "cost": round(cost, 2), "requests": len(plan.requests),
                                    "new_items": len(sig["new_items"]), "warnings": plan.warnings}))
             detail.append({"n": e["n"], "invoice": e["invoice"], "summary": plan.summary, "warnings": plan.warnings,

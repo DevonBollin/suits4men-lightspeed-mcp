@@ -101,10 +101,12 @@ def test_vendors_and_brands_send_only_names_and_brands_are_never_deleted():
 
 
 def test_deletes_are_limited_to_these():
-    """Archive one item, PO or vendor; remove an unreceived PO line; delete an empty category. Nothing else."""
+    """Archive one item, PO or vendor; remove a PO line; delete an empty category. Nothing else."""
     deletes = {(tool, r.path.pattern) for tool, r in all_routes() if r.method == "DELETE"}
     assert deletes == {("archive_item", r"Item/\d+\.json"), ("archive_items", r"Item/\d+\.json"),
                        ("remove_po_lines", r"OrderLine/\d+\.json"),
+                       # replace: a corrected document drops lines from the PO it was entered on
+                       ("intake_invoice", r"OrderLine/\d+\.json"), ("intake_invoices", r"OrderLine/\d+\.json"),
                        ("archive_purchase_order", r"Order/\d+\.json"), ("archive_vendor", r"Vendor/\d+\.json"),
                        ("delete_category", r"Category/\d+\.json")}
     for path in ("ItemMatrix/7.json", "ItemAttributeSet/5.json", "Manufacturer/1.json", "Item.json", "OrderLine.json",

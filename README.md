@@ -365,8 +365,15 @@ invoices, each an object of `intake_invoice`'s arguments (`vendor_id`,
 - Progress is written after each invoice to `<file> result <first>-<last>.json`;
   each invoice is in the write log as `intake_invoice`. A batch can take
   minutes, longer than the chat waits: read the result file to follow it.
-- Lines are checked as `intake_invoice` checks them. New vendors, new brands
-  and existing POs are refused: create those first or use `intake_invoice`.
+- Lines are checked as `intake_invoice` checks them. New vendors and new
+  brands are refused: create those first or use `intake_invoice`.
+- **Correcting entered POs.** An invoice in the file may carry `order_id` and
+  `"replace": true` to re-enter it onto the PO it was entered on, as long as
+  nothing on that PO is checked in. The PO's lines become exactly the
+  document's (ordered and received = the line's quantity, cost = the line's
+  cost), lines the document no longer has are removed (their values go to the
+  write log), and the PO must carry the invoice's number. Used in Nov 2026 to
+  turn San Malone's suit + vest lines into 3pc lines.
 
 New vendors and brands: a name an existing one already has is refused,
 ignoring case, punctuation and Inc/LLC/Ltd, archived vendors included. A

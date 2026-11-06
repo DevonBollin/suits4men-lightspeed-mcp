@@ -820,7 +820,7 @@ def test_intake_batch_stops_when_an_invoice_changed(writer, fake_api, write_swit
 
 @pytest.mark.parametrize("content, message", [
     ({"not": "a list"}, "list of invoices"),
-    ([{**INVOICE, "order_id": 853}], "doesn't take: order_id"),
+    ([{**INVOICE, "new_vendor": {"name": "X"}}], "doesn't take: new_vendor"),
     ([{**INVOICE, "vendor_id": None}], "vendor_id"),
     ([{**INVOICE, "lines": []}], "no lines"),
     ([{**INVOICE, "lines": [{"new_item": {"description": "Tie", "category_id": 116, "price": 1,
@@ -901,3 +901,45 @@ def test_intake_batch_send_rereads_after_each_invoice(writer, reads, fake_api, w
     every_item = '["ItemVendorNums", "ItemAttributes", "ItemShops"]'  # the matcher's read of every item
     item_loads = [c for c in reads.calls if c[0] == "Item.json" and (c[1] or {}).get("load_relations") == every_item]
     assert len(item_loads) == 2  # one fresh read per invoice; no re-check of the whole batch first
+
+
+# ---- replace: correcting a document already entered on its PO ------------------------------------------------
+
+
+def test_replace_makes_the_po_exactly_the_document(writer, reads):
+    reads.data["OrderLine"][1]["checkedIn"] = "0"  # nothing on PO 853 checked in
+    result = writer.intake_invoice(vendor_id=1, invoice_number="112423", order_id=853, replace=True, lines=[
+        {"item_id": 1644, "quantity": 2, "unit_cost": 63.5},
+        {"matrix_id": 7, "color": "Cobalt", "size": "44R", "fit": "Slim", "quantity": 1, "unit_cost": 63.5,
+         "price": 599.95}])
+    by = [(r["method"], r["path"].split("/Account/12345/")[1], r["body"]) for r in result["requests"]]
+    [edit] = [b for m, p, b in by if p == "OrderLine/10.json"]
+    assert edit["quantity"] == "2" and edit["numReceived"] == "2"  # set, not added to
+    assert ("DELETE", "OrderLine/11.json", None) in by  # 1186 is no longer on the document
+    assert any(m == "POST" and p == "OrderLine.json" and b["numReceived"] == "1" for m, p, b in by)
+    assert any("removed" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("overrides, message", [
+    (dict(order_id=None), "needs order_id"),
+    (dict(mark_received=False), "needs order_id and mark_received"),
+    (dict(), "checked in"),  # PO 853's line 11 has one checked in
+])
+def test_replace_rules(writer, fake_api, overrides, message):
+    with pytest.raises(RuleViolation, match=message):
+        writer.intake_invoice(**{**dict(vendor_id=1, invoice_number="112423", order_id=853, replace=True,
+                                        lines=[{"item_id": 1644, "quantity": 2, "unit_cost": 63.5}]), **overrides})
+    assert fake_api.requests == []
+
+
+def test_batch_reenters_onto_the_po_named(writer, reads, tmp_path):
+    reads.data["OrderLine"][1]["checkedIn"] = "0"
+    again = dict(vendor_id=1, invoice_number="112423", order_id=853, replace=True,
+                 lines=[{"item_id": 1644, "quantity": 2, "unit_cost": 63.5}])
+    result = writer.intake_invoices(_invoice_file(tmp_path, [again]), 1, 1)
+    [row] = result["invoices"]
+    assert "skipped" not in row and row["units"] == 2  # its number is on its own PO: re-entered, not skipped
+    plan = json.loads((tmp_path / "batch plan 1-1.json").read_text(encoding="utf-8"))
+    assert [e[0] for e in plan["entries"][0]["sig"]["edits"]] == ["DELETE", "PUT"]
+    with pytest.raises(RuleViolation, match="has reference 112423, not 999"):
+        writer.intake_invoices(_invoice_file(tmp_path, [{**again, "invoice_number": "999"}]), 1, 1)
