@@ -167,6 +167,16 @@ def check_not_three_piece(*texts: str) -> None:
             )
 
 
+def is_boys(text: str | None) -> bool:
+    return bool(text and BOYS_PATTERN.search(text))
+
+
+def sell_through_note(label: str) -> str:
+    """Goods the vendor shipped into a boys' item the store already has: received, never created."""
+    return (f"{label} is a boys' item. The store doesn't create boys' items; this receives into the existing "
+            "item only (sell-through).")
+
+
 def check_not_boys(*texts: str) -> None:
     for text in texts:
         if text and BOYS_PATTERN.search(text):

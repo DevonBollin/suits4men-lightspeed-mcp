@@ -1038,7 +1038,8 @@ class InventoryWriter:
                 if fmt.flag(item.get("archived")):
                     raise RuleViolation(f"Refused: {item_label(item)} is archived.")
                 rules.check_not_three_piece(fmt.text(item.get("description")) or "")
-                rules.check_not_boys(fmt.text(item.get("description")) or "")
+                if rules.is_boys(fmt.text(item.get("description"))):  # existing items: received, never created
+                    warnings.append(rules.sell_through_note(item_label(item)))
                 if item_id in existing:
                     raise RuleViolation(f"Refused: {item_label(item)} is already on PO {order_id} (line "
                                         f"{existing[item_id].get('orderLineID')}). Use one line per item.")
@@ -1899,7 +1900,8 @@ class InventoryWriter:
                     item = m.item
                     desc = fmt.text(item.get("description")) or ""
                     rules.check_not_three_piece(desc)
-                    rules.check_not_boys(desc)
+                    if rules.is_boys(desc):  # existing items: received, never created
+                        warnings.append(f"Line {m.number}: " + rules.sell_through_note(item_label(item)))
                     item_refs[m.number] = str(item.get("itemID"))
                     has = fmt.text(item.get("upc"))
                     if upc and not has:
@@ -2147,10 +2149,18 @@ class InventoryWriter:
                 data = [normalize(invoice) for invoice in data]
             except ValueError as e:
                 raise RuleViolation(f"Refused: the file has an invoice intake_invoice wouldn't take: {e}") from None
-        entries = self._intake_batch(data, int(first), int(count))
-        code = self._batch_code(digest, int(first), int(count), entries)
         last = int(first) + len(data[int(first) - 1:int(first) - 1 + int(count)]) - 1
         stem = Path(path).with_suffix("")
+        # A long batch outlasts the chat's wait, so what the chat would see is also written to files.
+        refused_file = Path(f"{stem} refused {first}-{last}.json")
+        try:
+            entries = self._intake_batch(data, int(first), int(count))
+        except RuleViolation as e:
+            refused_file.write_text(json.dumps({"refused": str(e), "at": datetime.now().isoformat(timespec="seconds")},
+                                               indent=1, ensure_ascii=False), encoding="utf-8")
+            raise
+        refused_file.unlink(missing_ok=True)
+        code = self._batch_code(digest, int(first), int(count), entries)
         if dry_run:
             return self._batch_dry_run(entries, code, Path(f"{stem} plan {first}-{last}.json"), path)
         if confirm_code.strip() != code:
@@ -2176,11 +2186,9 @@ class InventoryWriter:
             detail.append({"n": e["n"], "invoice": e["invoice"], "summary": plan.summary, "warnings": plan.warnings,
                            "requests": [{"does": r.label, "method": r.method, "path": r.path, "body": r.body}
                                         for r in plan.requests]})
-        plan_file.write_text(json.dumps({"confirm_code": code, "invoices": detail}, indent=1, ensure_ascii=False),
-                             encoding="utf-8")
         writes_on = self.writes.switch.is_on()
         sent = [r for r in rows if "skipped" not in r]
-        return fmt.prune({
+        result = fmt.prune({
             "dry_run": True,
             "nothing_sent": "This was a dry run. Nothing was sent to Lightspeed.",
             "summary": (f"Enter {len(sent)} invoice(s) from {path} as purchase orders in Check In "
@@ -2199,6 +2207,9 @@ class InventoryWriter:
                              "follow it in the result file or the write log."
                              + ("" if writes_on else " Writes are currently turned off on this computer.")),
         })
+        plan_file.write_text(json.dumps({"confirm_code": code, "result": result, "invoices": detail}, indent=1,
+                                        ensure_ascii=False), encoding="utf-8")
+        return result
 
     def _batch_send(self, data: list[dict], entries: list[dict], code: str, result_file: Path) -> dict:
         results = []

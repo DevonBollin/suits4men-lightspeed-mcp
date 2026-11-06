@@ -326,6 +326,10 @@ receiving staff see), next to any other instructions on it. At check-in
 Lightspeed spreads Shipping onto the items' cost by the PO's own method (seen on
 PO 219); whether it spreads Other too is not confirmed.
 
+Boys' items are never created. Goods a vendor shipped for a boys' item the
+store already has (sell-through, e.g. 2366 Boy's Suit) are received into it
+with a warning, by `intake_invoice` and `add_po_lines`.
+
 A vendor Lightspeed doesn't have yet (`new_vendor`), or a new brand on a new
 item (`new_brand`), is created first in the same plan, so a new supplier
 doesn't block the intake.
@@ -349,6 +353,9 @@ invoices, each an object of `intake_invoice`'s arguments (`vendor_id`,
   that several invoices need is created by the first and found as existing by
   the rest; otherwise the plan must do exactly what it did at the dry run, or
   the send stops there. It also stops at the first failed request.
+- The plan file also holds the reply the chat gets (`result`), and a refusal
+  is written to `<file> refused <first>-<last>.json`, so a dry run that
+  outlasts the chat's wait is not lost.
 - Progress is written after each invoice to `<file> result <first>-<last>.json`;
   each invoice is in the write log as `intake_invoice`. A batch can take
   minutes, longer than the chat waits: read the result file to follow it.

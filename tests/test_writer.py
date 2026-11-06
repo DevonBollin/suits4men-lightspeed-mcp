@@ -438,6 +438,11 @@ def test_po_line_payload_defaults_to_the_items_cost(writer):
                                              "originalPrice": "63.50", "numReceived": "0"}
 
 
+def test_po_lines_receive_into_an_existing_boys_item_with_a_warning(writer):
+    result = writer.add_po_lines(853, [{"item_id": 2000, "quantity": 1}])
+    assert len(result["requests"]) == 1 and any("sell-through" in w for w in result["warnings"])
+
+
 def test_po_line_warnings(writer):
     result = call(writer, "add_po_lines", lines=[{"item_id": 1801, "quantity": 1, "unit_cost": 30}])
     assert result["requests"][0]["body"]["price"] == "30.00"
@@ -449,7 +454,6 @@ def test_po_line_warnings(writer):
     (dict(order_id=400), "finished"),
     (dict(order_id=404), "not found"),
     (dict(lines=[{"item_id": 1644, "quantity": 1}]), "already on PO 853"),
-    (dict(lines=[{"item_id": 2000, "quantity": 1}]), "boys"),
     (dict(lines=[{"item_id": 1700, "quantity": 1}]), "archived"),
     (dict(lines=[{"item_id": 1345, "quantity": 0}]), "at least 1"),
     (dict(lines=[{"item_id": 1345, "quantity": 1.5}]), "whole number"),

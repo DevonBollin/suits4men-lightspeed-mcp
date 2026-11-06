@@ -360,6 +360,15 @@ def test_style_codes_on_several_lines_are_saved_on_each_item(writer):
     assert saved == {"1345.json": "CV-STYLE", "1644.json": "CV-STYLE"}
 
 
+def test_intake_receives_into_an_existing_boys_item_but_never_creates_one(writer):
+    result = writer.intake_invoice(**{**INVOICE, "lines": [{"item_id": 2000, "quantity": 1, "unit_cost": 1}]})
+    assert any("sell-through" in w for w in result["warnings"])
+    with pytest.raises(RuleViolation, match="boys"):
+        writer.intake_invoice(**{**INVOICE, "lines": [{"new_item": {"description": "Boys Dress Shirt 8",
+                                                                    "category_id": 116, "price": 20},
+                                                       "quantity": 1, "unit_cost": 5}]})
+
+
 @pytest.mark.parametrize("overrides, message", [
     (dict(lines=[{"description": "mystery jacket", "quantity": 1, "unit_cost": 5}]), "match an item"),
     (dict(invoice_number="112423"), "already purchase order 853"),   # the same invoice twice
@@ -368,7 +377,6 @@ def test_style_codes_on_several_lines_are_saved_on_each_item(writer):
     (dict(lines=[{"matrix_id": 7, "color": "Cobalt", "size": "44R", "fit": "Slim", "quantity": 1, "unit_cost": 63.5}]),
      "give its selling price"),
     (dict(vendor_id=21, order_id=853), "another vendor"),
-    (dict(lines=[{"item_id": 2000, "quantity": 1, "unit_cost": 1}]), "boys"),
     (dict(lines=[{"matrix_id": 12, "color": "Black", "size": "34x32", "fit": "Standard", "quantity": 1,
                   "unit_cost": 20, "price": 99}]), "waist alone"),
     (dict(lines=[]), "lines"),
@@ -730,6 +738,7 @@ def test_intake_batch_dry_run_is_a_summary_and_a_plan_file(writer, fake_api, tmp
     plan = json.loads((tmp_path / "batch plan 1-3.json").read_text(encoding="utf-8"))
     assert plan["confirm_code"] == result["confirm_code"] and [p["invoice"] for p in plan["invoices"]] == [
         "INV-7001", "INV-7002"]
+    assert plan["result"] == result  # the chat's reply, for when the chat stops waiting
     assert "body" not in json.dumps(result)  # no request bodies in the reply itself
 
 
@@ -816,6 +825,11 @@ def test_intake_batch_refuses_an_invoice_intake_invoice_would_refuse(writer, tmp
     path = _invoice_file(tmp_path, [INVOICE, {**SECOND, "lines": [{**SECOND["lines"][0], "price": None}]}])
     with pytest.raises(RuleViolation, match="#2 \\(INV-7002\\).*selling price"):
         writer.intake_invoices(path, 1, 2)
+    refused = json.loads((tmp_path / "batch refused 1-2.json").read_text(encoding="utf-8"))
+    assert "selling price" in refused["refused"]
+    _invoice_file(tmp_path, [INVOICE, SECOND])
+    writer.intake_invoices(path, 1, 2)
+    assert not (tmp_path / "batch refused 1-2.json").exists()
 
 
 def test_server_checks_file_lines_like_intake_invoice(writer, tmp_path):
