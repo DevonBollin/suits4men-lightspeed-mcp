@@ -46,7 +46,7 @@ def test_correction_keeps_the_record_id_cost_and_other_vendors(writer, numbered)
     result = writer.correct_vendor_numbers(1, [{"item_id": 1346, "vendor_number": "CV-40R-C"}])
     assert result["requests"][0]["body"] == {"ItemVendorNums": {"ItemVendorNum": [
         {"itemVendorNumID": "7", "vendorID": "1", "value": "CV-40R-C", "cost": "63.5"},
-        {"itemVendorNumID": "9", "vendorID": "21", "value": "OTHER-1"}]}}
+        {"itemVendorNumID": "9", "vendorID": "21", "value": "OTHER-1"}]}, "manufacturerSku": "CV-40R-C"}
 
 
 def test_correction_to_a_code_other_items_share_is_allowed(writer, numbered):

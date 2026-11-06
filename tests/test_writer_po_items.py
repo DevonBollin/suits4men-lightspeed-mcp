@@ -90,7 +90,7 @@ def test_new_po_payload(writer):
     [request] = result["requests"]
     assert request["method"] == "POST" and request["path"].endswith("/Order.json")
     assert request["body"] == {"vendorID": "1", "shopID": "1", "refNum": "INV-5521", "shipCost": "58.82",
-                               "otherCost": "0.00"}
+                               "otherCost": "0.00", "shippingCostMethod": "evenly"}
 
 
 @pytest.mark.parametrize("kwargs, message", [
@@ -174,6 +174,17 @@ def test_update_po_sends_only_changes(writer):
     assert any("Check In" in w for w in result["warnings"])
 
 
+def test_update_po_shipping_split(writer, reads):
+    result = writer.update_purchase_order(853, shipping_split="evenly")
+    assert result["requests"][0]["body"] == {"shippingCostMethod": "evenly"}
+    assert any("already added to inventory" in w for w in result["warnings"])  # line 11 is checked in
+    reads.data["Order"][0]["shippingCostMethod"] = "evenly"
+    with pytest.raises((RuleViolation, WriteRefused), match="nothing to change"):  # sent only when it changes
+        writer.update_purchase_order(853, shipping_split="Evenly")
+    with pytest.raises((RuleViolation, WriteRefused), match="shipping_split must be one of"):
+        writer.update_purchase_order(853, shipping_split="by cost")
+
+
 @pytest.mark.parametrize("kwargs, message", [
     (dict(order_id=854, ref_num="112423"), "already purchase order 853"),
     (dict(order_id=853, ref_num="112423"), "nothing to change"),
@@ -223,7 +234,7 @@ def test_vendor_number_payload_keeps_existing_numbers(writer, numbered):
     # The new number carries the item's cost: Lightspeed would otherwise set the vendor cost to 0.
     assert result["requests"][0]["body"] == {"ItemVendorNums": {"ItemVendorNum": [
         {"itemVendorNumID": "8", "vendorID": "21", "value": "GF-1"},
-        {"vendorID": "1", "value": "CV-50SC", "cost": "63.50"}]}}
+        {"vendorID": "1", "value": "CV-50SC", "cost": "63.50"}]}, "manufacturerSku": "CV-50SC"}
 
 
 def test_one_style_code_on_many_items(writer, numbered):
@@ -265,9 +276,9 @@ def test_intake_plan_for_a_new_invoice(writer):
         ("POST", "OrderLine.json"), ("POST", "OrderLine.json"), ("POST", "OrderLine.json"),
         ("PUT", "Order/{new:order}.json")]
     assert reqs[0]["body"] == {"vendorID": "1", "shopID": "1", "refNum": "INV-7001", "shipCost": "40.00",
-                               "otherCost": "0.00"}
+                               "otherCost": "0.00", "shippingCostMethod": "evenly"}
     assert reqs[1]["body"] == {"ItemVendorNums": {"ItemVendorNum": [{"vendorID": "1", "value": "CV-50SC",
-                                                                     "cost": "63.50"}]}}
+                                                                     "cost": "63.50"}]}, "manufacturerSku": "CV-50SC"}
     variant, tie = reqs[2]["body"], reqs[3]["body"]
     assert variant["itemMatrixID"] == "7" and variant["description"] == "Caravelli Cobalt 44R Slim"
     assert variant["Prices"]["ItemPrice"][0]["amount"] == "599.95" and variant["customSku"] == "013101"
@@ -303,7 +314,8 @@ def test_intake_runs_with_real_ids_filled_in(writer, fake_api, write_switch):
 def test_intake_against_an_existing_po(writer):
     result = writer.intake_invoice(vendor_id=1, invoice_number="112423", order_id=853, lines=[
         {"item_id": 1644, "quantity": 3, "unit_cost": 65.0}])
-    [line, header] = result["requests"]
+    [cost, line, header] = result["requests"]
+    assert cost["path"].endswith("/Item/1644.json") and cost["body"] == {"defaultCost": "65.00"}
     assert line["path"].endswith("/OrderLine/10.json")
     # 1 already received + 3 now = 4, more than the 3 ordered: the quantity is raised to match.
     assert line["body"] == {"numReceived": "4", "quantity": "4"}
@@ -315,7 +327,21 @@ def test_intake_against_an_existing_po(writer):
 def test_intake_updates_the_cost_when_the_invoice_differs(writer):
     result = writer.intake_invoice(vendor_id=1, invoice_number="112423", order_id=853, lines=[
         {"item_id": 1644, "quantity": 1, "unit_cost": 70}])
-    assert result["requests"][0]["body"] == {"numReceived": "2", "price": "70.00", "originalPrice": "70.00"}
+    assert result["requests"][0]["body"] == {"defaultCost": "70.00"}
+    assert result["requests"][1]["body"] == {"numReceived": "2", "price": "70.00", "originalPrice": "70.00"}
+
+
+def test_intake_sets_default_cost_to_the_invoice_cost(writer):
+    # Standing rule: the default cost follows the latest invoice. It rides in the same PUT as a
+    # vendor number, and an unchanged cost sends nothing.
+    result = writer.intake_invoice(vendor_id=1, invoice_number="INV-COST", lines=[
+        {"item_id": 1345, "quantity": 1, "unit_cost": 66.25, "vendor_number": "CV-50SC"},
+        {"item_id": 1346, "quantity": 1, "unit_cost": 63.5}])
+    item_puts = [r for r in result["requests"] if r["method"] == "PUT" and "/Item/" in r["path"]]
+    assert len(item_puts) == 1 and item_puts[0]["path"].endswith("/Item/1345.json")
+    assert item_puts[0]["body"]["defaultCost"] == "66.25"
+    assert item_puts[0]["body"]["ItemVendorNums"]["ItemVendorNum"][-1]["value"] == "CV-50SC"
+    assert "default costs set to the invoice cost: 1" in result["summary"]
 
 
 def test_intake_without_receiving(writer):
@@ -665,3 +691,12 @@ def test_incidental_rules(writer, fake_api, kwargs, message):
     with pytest.raises(RuleViolation, match=message):
         writer.create_purchase_order(vendor_id=1, ref_num="INV-5525", **kwargs)
     assert fake_api.requests == []
+
+
+def test_new_items_from_an_invoice_get_the_style_code_as_manufacturer_sku(writer):
+    # Standing rule: Manufacturer SKU = the vendor's style-color code, wherever a vendor number is saved.
+    result = writer.intake_invoice(vendor_id=1, invoice_number="INV-MSKU", lines=[
+        {"matrix_id": 7, "color": "Cobalt", "size": "44R", "fit": "Slim", "quantity": 1, "unit_cost": 63.5,
+         "price": 599.95, "vendor_number": "CV-COB"}])
+    [new] = [r for r in result["requests"] if r["path"].endswith("/Item.json")]
+    assert new["body"]["manufacturerSku"] == "CV-COB"

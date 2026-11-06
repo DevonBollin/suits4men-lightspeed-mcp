@@ -258,8 +258,8 @@ across several entries and switched over atomically. See
 | `update_purchase_order` | `PUT Order/<id>.json`: reference, costs or incidentals, ordered date (→ Ordered), received date (→ Check In) | Mark a PO finished or archive it |
 | `update_po_lines` | `PUT OrderLine/<id>.json`: quantity ordered and/or unit cost | Go below what was received, or re-cost what was checked in |
 | `remove_po_lines` | `DELETE OrderLine/<id>.json` for lines with nothing received (Lightspeed deletes them for good; logged first) | Remove a line with anything received |
-| `set_vendor_numbers` | `PUT Item/<id>.json` with the vendor's own number or style code (Lightspeed's Vendor ID), keeping the item's other vendor numbers | Give an item a second number for the same vendor |
-| `intake_invoice` | A whole invoice or packing slip in one approval: PO, new items, vendor numbers, lines with what was received, Check In | Add the goods to stock (a click in Lightspeed) |
+| `set_vendor_numbers` | `PUT Item/<id>.json` with the vendor's own number or style code (Lightspeed's Vendor ID), keeping the item's other vendor numbers; the same code goes in Manufacturer SKU (standing rule) | Give an item a second number for the same vendor |
+| `intake_invoice` | A whole invoice or packing slip in one approval: PO, new items, vendor numbers, each item's default cost set to the invoice cost and Manufacturer SKU to the vendor's style code, lines with what was received, Check In | Add the goods to stock (a click in Lightspeed) |
 | `update_matrix` | `PUT ItemMatrix/<id>.json`: description, category, brand, vendor, default cost, Default price, only what changes | Change the attribute set or values, or archive |
 | `create_vendor` | `POST Vendor.json`: name (as the vendor writes it) and account number | Create a duplicate or near-duplicate (see below); update or archive a vendor |
 | `create_brand` | `POST Manufacturer.json`: the brand's name | Create a duplicate or near-duplicate; Lightspeed can't delete a brand |

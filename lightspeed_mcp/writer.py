@@ -690,6 +690,14 @@ class InventoryWriter:
         return {"ItemVendorNum": kept + [new]}
 
     @staticmethod
+    def _manufacturer_sku(item: dict | None, number: str) -> dict:
+        """Standing rule (2026-11-05): Manufacturer SKU holds the vendor's style-color code, the same code
+        as the vendor number. {"manufacturerSku": number} when the item's differs, else {}."""
+        if not number or (fmt.text((item or {}).get("manufacturerSku")) or "") == number:
+            return {}
+        return {"manufacturerSku": number}
+
+    @staticmethod
     def _clean_values(entry: dict, what: str, slots: dict[int, str]) -> tuple[str, str, str]:
         """The entry's values for the matrix's attributes (by slot), trimmed but otherwise exactly as given
         (vendor naming). Every attribute is required: a vendor line with one unnamed fit uses Fit
@@ -1401,6 +1409,20 @@ class InventoryWriter:
 
     # ---- 9. purchase orders: create, remove unreceived lines ------------------------------------
 
+    # How a PO's shipping reaches its items' costs (Lightspeed's Order.shippingCostMethod). The store's POs
+    # spread it evenly by quantity (decided 2026-11-05); Lightspeed's own default for a PO made through the
+    # API is "total" (not applied to items), so every new PO sets it.
+    SHIPPING_SPLITS = {"evenly": "split evenly onto the items by quantity", "total": "not applied to items"}
+    DEFAULT_SHIPPING_SPLIT = "evenly"
+
+    @classmethod
+    def _shipping_split(cls, value) -> str:
+        key = (rules.clean(value) or "").lower()
+        if key not in cls.SHIPPING_SPLITS:
+            raise RuleViolation(f"Refused: shipping_split must be one of {', '.join(cls.SHIPPING_SPLITS)} "
+                                f"(evenly = split onto the items by quantity; total = not applied to items).")
+        return key
+
     def _single_shop(self) -> str:
         """The store's one shop ID (a PO needs it)."""
         shops = [s for s in sorted(self.reader.shop_names(), key=lambda s: int(s) if s.isdigit() else 0) if s != "0"]
@@ -1455,7 +1477,9 @@ class InventoryWriter:
             raise RuleViolation(f"Refused: {fmt.text(vendor.get('name'))} reference {ref} is already purchase order "
                                 f"{same[0].get('orderID')}. Use that PO instead of making a second one.")
         costs, parts = self._order_costs(ship_cost, other_cost, incidentals)
-        body = {"vendorID": str(vendor.get("vendorID")), "shopID": self._single_shop(), "refNum": ref, **costs}
+        body = {"vendorID": str(vendor.get("vendorID")), "shopID": self._single_shop(), "refNum": ref, **costs,
+                "shippingCostMethod": self.DEFAULT_SHIPPING_SPLIT}
+        parts = parts + [f"shipping {self.SHIPPING_SPLITS[self.DEFAULT_SHIPPING_SPLIT]}"]
         return body, fmt.text(vendor.get("name")) or "", parts
 
     def create_purchase_order(self, vendor_id: int, ref_num: str, ship_cost: float | None = None,
@@ -1516,7 +1540,8 @@ class InventoryWriter:
     def update_purchase_order(self, order_id: int, ref_num: str | None = None, ship_cost: float | None = None,
                               other_cost: float | None = None, ordered_date: str | None = None,
                               received_date: str | None = None, dry_run: bool = True,
-                              confirm_code: str | None = None, incidentals: list[dict] | None = None) -> dict:
+                              confirm_code: str | None = None, incidentals: list[dict] | None = None,
+                              shipping_split: str | None = None) -> dict:
         def build() -> Plan:
             order = self._open_order(order_id)
             body: dict = {}
@@ -1536,6 +1561,16 @@ class InventoryWriter:
             costs, cost_changes = self._order_costs(ship_cost, other_cost, incidentals, order)
             body.update(costs)
             changes += cost_changes
+            if shipping_split is not None:
+                split = self._shipping_split(shipping_split)
+                current = (fmt.text(order.get("shippingCostMethod")) or "").lower()
+                if split != current:
+                    body["shippingCostMethod"] = split
+                    changes.append(f"shipping {self.SHIPPING_SPLITS.get(current, current or 'unset')} -> "
+                                   f"{self.SHIPPING_SPLITS[split]}")
+                    if any(fmt.integer(line.get("checkedIn")) for line in self._order_lines(order_id)):
+                        warnings.append("Some of this PO is already added to inventory; the new split does not "
+                                        "change the cost of what was already checked in.")
             for value, key, label in ((ordered_date, "orderedDate", "ordered date (status Ordered)"),
                                       (received_date, "receivedDate", "received date (status Check In)")):
                 if value is not None:
@@ -1633,11 +1668,17 @@ class InventoryWriter:
                 noted.add(number.lower())
                 if any(str(v.get("vendorID")) == str(vendor_id) for v in intake.vendor_numbers(item)):
                     raise RuleViolation(f"Refused: {item_label(item)} already has vendor number {number}.")
-                requests.append(PlannedRequest(f"{item_label(item)}: vendor number {number}", "PUT", f"Item/{item_id}.json",
-                                               {"ItemVendorNums": self._vendor_numbers_body(item, vendor_id, number)}))
+                old_mfr = fmt.text(item.get("manufacturerSku"))
+                if old_mfr and old_mfr != number:
+                    warnings.append(f"{item_label(item)}: Manufacturer SKU {old_mfr} is replaced by {number}.")
+                requests.append(PlannedRequest(f"{item_label(item)}: vendor number and Manufacturer SKU {number}", "PUT",
+                                               f"Item/{item_id}.json",
+                                               {"ItemVendorNums": self._vendor_numbers_body(item, vendor_id, number),
+                                                **self._manufacturer_sku(item, number)}))
             summary = (f"Save {fmt.text(vendor.get('name'))}'s own item number on {len(requests)} item(s) (Lightspeed's "
-                       "Vendor ID field), so their invoices match these items. Any vendor numbers the items already "
-                       "have are sent back unchanged. Nothing else on the items changes.")
+                       "Vendor ID field), so their invoices match these items, and the same code as Manufacturer SKU. Any "
+                       "vendor numbers the items already have are sent back unchanged. Nothing else on the items "
+                       "changes.")
             return Plan("set_vendor_numbers", summary, requests, warnings)
 
         return self._run("set_vendor_numbers", dry_run, confirm_code, build)
@@ -1663,8 +1704,9 @@ class InventoryWriter:
     ) -> dict:
         """See intake.py for how lines are matched. The plan, in order: a new vendor and brands if the
         document has them, the PO (new, or the one given, with the document's shipping and other costs),
-        new items, vendor numbers, PO lines with what arrived, and the PO's dates (ordered = the
-        invoice date, received = today, which puts it in Check In)."""
+        new items, vendor numbers and default costs, PO lines with what arrived, and the PO's dates
+        (ordered = the invoice date, received = today, which puts it in Check In). Every item on the
+        invoice ends with the invoice's unit cost as its default cost (standing rule, 2026-11-05)."""
 
         def build() -> Plan:
             if not lines:
@@ -1772,7 +1814,7 @@ class InventoryWriter:
 
             item_refs: dict[int, str] = {}
             costs: dict[int, tuple[int, str]] = {}
-            numbers_saved = 0
+            numbers_saved = costs_updated = 0
             for m in matches:
                 qty = quantity(m.line.get("quantity"), f"line {m.number} quantity")
                 cost = money(m.line.get("unit_cost"), f"line {m.number} unit cost")
@@ -1813,12 +1855,27 @@ class InventoryWriter:
                     elif upc and has != upc.replace(" ", "").replace("-", ""):
                         warnings.append(f"Line {m.number}: the document's UPC {upc} differs from {item_label(item)}'s "
                                         f"{has}. Check the box.")
+                    # Standing rule (docs/inventory-structure.md §11.2): the default cost follows the latest
+                    # invoice. One PUT carries it with the vendor number when both change.
+                    item_body, item_changes = {}, []
+                    current_cost = fmt.number(item.get("defaultCost"))
+                    if current_cost is None or abs(current_cost - float(cost)) > 0.001:
+                        item_body["defaultCost"] = cost
+                        item_changes.append(f"default cost {item.get('defaultCost') or '(none)'} -> {cost}")
+                        costs_updated += 1
                     if save_number:
                         numbers_saved += 1
+                        item_body["ItemVendorNums"] = self._vendor_numbers_body(item, vendor_ref, number, cost)
+                        item_changes.append(f"save vendor number {number}")
+                    # Standing rule: Manufacturer SKU = the vendor's style-color code.
+                    if number and self._manufacturer_sku(item, number):
+                        old_mfr = fmt.text(item.get("manufacturerSku"))
+                        item_body["manufacturerSku"] = number
+                        item_changes.append(f"Manufacturer SKU {old_mfr or '(none)'} -> {number}")
+                    if item_body:
                         requests.append(PlannedRequest(
-                            f"line {m.number}: save vendor number {number} on {item_label(item)}", "PUT",
-                            f"Item/{item.get('itemID')}.json",
-                            {"ItemVendorNums": self._vendor_numbers_body(item, vendor_ref, number, cost)}))
+                            f"line {m.number}: {item_label(item)}: " + "; ".join(item_changes), "PUT",
+                            f"Item/{item.get('itemID')}.json", item_body))
                     if not fmt.text(item.get("customSku")):
                         warnings.append(f"Line {m.number}: {item_label(item)} has no custom SKU (assign_custom_skus).")
                     if not fmt.ref_id(item.get("itemMatrixID")):
@@ -1831,6 +1888,8 @@ class InventoryWriter:
                 if save_number:
                     numbers_saved += 1
                     body["ItemVendorNums"] = self._vendor_numbers_body(None, vendor_ref, number, cost)
+                if number:
+                    body["manufacturerSku"] = number  # standing rule: the vendor's style-color code
                 name = f"item:{m.number}"
                 requests.append(PlannedRequest(
                     f"line {m.number}: create '{body['description']}' (SKU {body['customSku']}, cost {cost}, price "
@@ -1908,7 +1967,8 @@ class InventoryWriter:
                        + f"{vendor_name} document {rules.clean(invoice_number) or '-'}: {len(matches)} line(s), {units} "
                        f"unit(s), {total:.2f} at cost, on {po_text}. Existing items: {counts['existing']}; new items in "
                        f"a matrix: {counts['new_variant']}; new items outside a matrix: {counts['new_item']}"
-                       f"{skus.picked_note()}; vendor numbers saved: {numbers_saved}. "
+                       f"{skus.picked_note()}; vendor numbers saved: {numbers_saved}; default costs set to the invoice cost: "
+                       f"{costs_updated}. "
                        + ("Every line is marked received. " if mark_received else "Nothing is marked received. ")
                        + "Prices of existing items are not touched.")
             after = (f"Stock does NOT change yet. In Lightspeed, open {po_text}: it is in Check In with the received "
@@ -2322,8 +2382,10 @@ class InventoryWriter:
                     if v is current[0]:
                         record["value"] = number
                     records.append(record)
-                requests.append(PlannedRequest(f"{item_label(item)}: vendor number '{old}' -> '{number}'", "PUT",
-                                               f"Item/{item_id}.json", {"ItemVendorNums": {"ItemVendorNum": records}}))
+                requests.append(PlannedRequest(f"{item_label(item)}: vendor number '{old}' -> '{number}' (also Manufacturer SKU)",
+                                               "PUT", f"Item/{item_id}.json",
+                                               {"ItemVendorNums": {"ItemVendorNum": records},
+                                                **self._manufacturer_sku(item, number)}))
             summary = (f"Correct {fmt.text(vendor.get('name'))}'s vendor number on {len(requests)} item(s). The number "
                        "keeps its record ID and cost; the items' other vendor numbers are sent back unchanged.")
             return Plan("correct_vendor_numbers", summary, requests,

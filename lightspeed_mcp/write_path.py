@@ -118,7 +118,7 @@ UPDATE_MATRIX = Route("PUT", re.compile(r"ItemMatrix/\d+\.json"),
                       frozenset({"description", "categoryID", "manufacturerID", "defaultVendorID", "defaultCost",
                                  "Prices"}))
 NEW_MATRIX_ITEM = Route("POST", re.compile(r"Item\.json"),
-                        frozenset(ITEM_FIELDS | {"itemMatrixID", "customSku", "upc", "ItemAttributes", "ItemVendorNums",
+                        frozenset(ITEM_FIELDS | {"itemMatrixID", "customSku", "upc", "manufacturerSku", "ItemAttributes", "ItemVendorNums",
                                                  "Tags"}))
 ITEM_SKU_COST_DESCRIPTION = Route("PUT", re.compile(r"Item/\d+\.json"),
                                   frozenset({"customSku", "defaultCost", "description"}))  # never prices or stock
@@ -167,12 +167,17 @@ NEW_COUNT_ITEM = Route("POST", re.compile(r"InventoryCountItem\.json"),
 ARCHIVE_ORDER = Route("DELETE", re.compile(r"Order/\d+\.json"), frozenset())
 # A new item outside any matrix (shirts, ties, shoes): no itemMatrixID, no ItemAttributes.
 NEW_STANDALONE_ITEM = Route("POST", re.compile(r"Item\.json"),
-                            frozenset(ITEM_FIELDS | {"customSku", "upc", "ItemVendorNums"}))
+                            frozenset(ITEM_FIELDS | {"customSku", "upc", "manufacturerSku", "ItemVendorNums"}))
 # The barcode number (UPC) on an existing item, and nothing else.
 ITEM_UPC = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"upc"}))
 # The vendor's own item number(s) on an existing item. The body lists the item's existing vendor
-# numbers too, so they are kept whether Lightspeed merges or replaces the list.
-ITEM_VENDOR_NUMBERS = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"ItemVendorNums"}))
+# numbers too, so they are kept whether Lightspeed merges or replaces the list. The same code goes
+# in Manufacturer SKU (standing rule, 2026-11-05: Manufacturer SKU = the vendor's style-color code).
+ITEM_VENDOR_NUMBERS = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"ItemVendorNums", "manufacturerSku"}))
+# Intake: an existing item's default cost set to the invoice's cost (standing rule: default cost
+# follows the latest invoice), with its vendor numbers when one is saved in the same request.
+ITEM_INTAKE_COST = Route("PUT", re.compile(r"Item/\d+\.json"),
+                         frozenset({"defaultCost", "ItemVendorNums", "manufacturerSku"}))
 # Lightspeed archives an item on DELETE (items are never really deleted). Items only, never a matrix.
 ARCHIVE_ITEM = Route("DELETE", re.compile(r"Item/\d+\.json"), frozenset())
 NEW_ORDER_LINE = Route("POST", re.compile(r"OrderLine\.json"),
@@ -187,12 +192,16 @@ NEW_VENDOR = Route("POST", re.compile(r"Vendor\.json"), frozenset({"name", "acco
 NEW_BRAND = Route("POST", re.compile(r"Manufacturer\.json"), frozenset({"name"}))
 # A new, empty purchase order (lines are added separately; the docs don't allow lines in this POST).
 NEW_ORDER = Route("POST", re.compile(r"Order\.json"),
-                  frozenset({"vendorID", "shopID", "refNum", "shipCost", "otherCost", "stockInstructions"}))
+                  frozenset({"vendorID", "shopID", "refNum", "shipCost", "otherCost", "stockInstructions",
+                             "shippingCostMethod"}))
 # A PO's own fields. orderedDate moves it to Ordered, receivedDate to Check In. stockInstructions (the
 # note for receiving staff) holds the breakdown of the document's incidentals. Never `complete`
 # or `archived`: finishing a PO stays a click in Lightspeed, after Add Received To Inventory.
+# shippingCostMethod: whether the PO's shipping is spread onto its lines' costs ("evenly", by quantity) or not
+# ("total"); the store's POs use "evenly" (decided 2026-11-05).
 ORDER_HEADER = Route("PUT", re.compile(r"Order/\d+\.json"),
-                     frozenset({"refNum", "shipCost", "otherCost", "stockInstructions", "orderedDate", "receivedDate"}))
+                     frozenset({"refNum", "shipCost", "otherCost", "stockInstructions", "orderedDate", "receivedDate",
+                                "shippingCostMethod"}))
 # A line's quantity and unit cost (price = originalPrice = the invoice's unit cost; Lightspeed
 # spreads shipping into price later, by the PO's own setting).
 ORDER_LINE_EDIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), frozenset({"quantity", "price", "originalPrice"}))
@@ -219,7 +228,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     # One invoice or packing slip, approved once: a PO (new or existing), new items, vendor
     # numbers, lines and received quantities, and the PO's dates.
     "intake_invoice": (NEW_VENDOR, NEW_BRAND, NEW_ORDER, NEW_MATRIX_ITEM, NEW_STANDALONE_ITEM, ITEM_VENDOR_NUMBERS,
-                       NEW_ORDER_LINE, ORDER_LINE_INTAKE, ORDER_HEADER),
+                       ITEM_INTAKE_COST, NEW_ORDER_LINE, ORDER_LINE_INTAKE, ORDER_HEADER),
     "update_matrix": (UPDATE_MATRIX,),
     "create_vendor": (NEW_VENDOR,),
     "create_brand": (NEW_BRAND,),

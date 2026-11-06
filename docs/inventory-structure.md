@@ -81,10 +81,10 @@ Rules:
 | Attribute 3 — Fit (or Width for shoes) | Vendor fit / style name, or width code; absent in two-attribute matrix types | Slim |
 | Vendor ID | Vendor's code for the item, as printed on slips. Not required to be unique per item; Claude matches on matrix + attributes | `201-19` |
 | UPC | Manufacturer barcode where one exists (shoes) | — |
-| Manufacturer SKU | Unused | — |
+| Manufacturer SKU | The vendor's style-color code, the same code as Vendor ID, on every item (standing rule, decided 2026-11-05) | `25066-221` |
 | Custom SKU | Existing legacy numeric codes; leave as-is | — |
 
-Vendor ID and Manufacturer SKU are empty across the current inventory, so both are free for this scheme.
+Vendor ID and Manufacturer SKU are empty across the current inventory, so both are free for this scheme. Both hold the vendor's style-color code; Manufacturer SKU makes it searchable at the register.
 
 ### Naming
 
@@ -97,7 +97,7 @@ Lightspeed generates item descriptions as `Matrix description + Attr1 + Attr2 + 
 3. Line name is included only when the brand has more than one line in the same garment type. A brand with one suit line is `{Brand} Suit`.
 4. **Garment** is written out: Suit, Tuxedo, Peak Lapel Tuxedo, Sport Coat, Blazer, Vest, Dress Pants, Dress Shirt, Tuxedo Shirt.
 5. Lapel or model is written where it distinguishes matrices (Notch Lapel, Peak Lapel, Shawl, Double-Breasted, Arlan).
-6. Shoes: `{Brand} {Style}` (e.g. `Stacy Adams Dickinson`). The style name stands in for the garment word.
+6. Shoes (decided 2026-11-05): matrix `{Brand} {Model}` (e.g. `Stacy Adams Maddox`, `Florsheim Postino`) unless the store's inventory or invoices hold more than one style of that model; then every matrix for that model is `{Brand} {Style Name}`, the full catalog name (e.g. `Florsheim Postino Cap Toe Oxford`, `Florsheim Postino Plain Toe Oxford`). One matrix per style. When the store first buys a second style of a model, the existing matrix is renamed to its full name in the same intake. Names come from, in order: the current catalog's style page (not its index), the latest archived catalog with the style, the brand's website, the invoice. Brand is the brand on the shoe, never the vendor. Title case; obvious misspellings corrected; style codes stay in Manufacturer SKU and Vendor ID. Two styles with the same full name take the catalog's distinguishing word (`Florsheim Imperial Como Moc Toe Strap Loafer`, `Stacy Adams Dayton Wingtip Oxford Two-Tone`). Generic shoe items outside a matrix: the matrix-level name plus color, one per style-color; style not yet identified: `{Brand} {Best known name} {Color}` with tag `style-unknown`. Items replaced by a matrix keep their name plus ` (OLD)`.
 7. Every matrix description must be distinct across the store, since it is the only part of an item name that distinguishes two matrices.
 
 With the attribute order fixed as Color, Size, Fit:
@@ -125,7 +125,7 @@ Every matrix sits in exactly one leaf category, and the leaf is the garment type
 | Pants | Dress Pants, Casual Pants & Denim |
 | Shirts | Dress Shirts, Tux Shirts |
 | Sweaters | (single leaf) |
-| Shoes | Dress, Boots, Casual |
+| Shoes | — (single category; decided 2026-11-05, see §4.14) |
 | Accessories | Deferred (§9) |
 | Services | Alteration, Shipping, Special Order |
 
@@ -165,13 +165,13 @@ Size ranges are the store's full carried range. A given matrix uses only the sub
 |---|---|
 | Category leaf | Suits |
 | Matrix type | MT1 — Color, Size, Fit |
-| Size format and range | `{chest}{length}`, e.g. `40R`. S 32–50, R 34–64, L 38–64, XL 40–60. Portly: Short 40–66, Regular 42–68 |
+| Size format and range | `{chest}{length}`, e.g. `40R`. S 32–50, R 34–64, L 38–64, XL 40–60. Portly (Fit = `Portly`): Short 40–66, Regular 42–68, e.g. `44S`, `44R` |
 | Fit meaning | Vendor fit name (Classic, Slim, Euro Slim, Savvy Slim, Modern, …) |
 | Matrix boundary | Vendor line (fabric family) × garment type; lapel and double-breasted models are separate matrices |
 | Garment word | Suit; Double-Breasted Suit; Peak Lapel Suit |
 | Standard tags | Fabric (`wool`, `poly-viscose`, `linen`, …), grade (`super-140s`), `stretch` |
 | Related types | Suit Vests (§4.5): same Color, Size, Fit values per line |
-| Notes | 3-piece suits are suit + vest (§1.5). Even chest sizes are the norm; Eisenberg carries odd sizes (41L, 43L). **TBD** Portly encoding: Fit value (`44R`, Fit = Portly) or length code (`44PS`, `44PR`) |
+| Notes | 3-piece suits are suit + vest (§1.5). Even chest sizes are the norm; Eisenberg carries odd sizes (41L, 43L). Portly is a Fit value (`44R`, Fit = `Portly`), not a length code |
 
 ### 4.2 Tuxedos
 
@@ -370,15 +370,15 @@ Size ranges are the store's full carried range. A given matrix uses only the sub
 
 | Field | Content |
 |---|---|
-| Category leaf | Shoes > Dress; Shoes > Boots; Shoes > Casual |
+| Category leaf | Shoes (no subcategories; decided 2026-11-05. Nearly all stocked styles are dress shoes sold with suits, so a Dress/Boots/Casual split adds little to reporting. Revisit if boots or casual grow; a matrix's category can be changed later for all its items) |
 | Matrix type | MT2 — Color, Size, Width |
 | Size format and range | Decimal, e.g. `10.5`. Medium 7–16, Wide 8–16. Per style: the vendor's printed run |
 | Width meaning | Vendor width code as printed. Stacy Adams: `M`, `W`; Classics line `D`, `3E` |
 | Matrix boundary | One matrix per style |
-| Garment word | Style name stands in (`Stacy Adams Dickinson`) |
+| Garment word | Model name stands in (`Stacy Adams Dickinson`); full catalog style name when the store carries several styles of the model |
 | Standard tags | Material (`leather`, `suede`, `patent`) |
 | Related types | — |
-| Notes | Leaf by the catalog's style description: *Boot* → Boots; *Sandal*, *Sneaker*, *Driving Moc*, *Perfed* → Casual; otherwise Dress. Stacy Adams runs: half sizes within the hyphenated range, whole sizes after; sandals whole sizes only. Florsheim and Johnston & Murphy runs and widths: **TBD** |
+| Notes | Stacy Adams runs: half sizes within the hyphenated range, whole sizes after; sandals whole sizes only. Florsheim and Johnston & Murphy runs and widths: **TBD** |
 
 ### 4.15 Accessories (deferred, provisional)
 
@@ -691,7 +691,7 @@ Neck/sleeve grids for Renoir, Mantoni, Giorgio Fiorelli, Enzo Tovare, Christophe
 
 Dimensions: style, color, size, width. With Color / Size / Width as the attributes, **style is the matrix**: one matrix per style (e.g. `Stacy Adams Dickinson`).
 
-- **Vendor codes:** Stacy Adams codes encode style and color: `25066-221` = style 25066 (Dickinson), color 221 (Cognac); `25066-001` = Black. The full code goes in Vendor ID.
+- **Vendor codes:** Stacy Adams codes encode style and color: `25066-221` = style 25066 (Dickinson), color 221 (Cognac); `25066-001` = Black. The full code goes in Vendor ID and in Manufacturer SKU.
 - **UPCs:** shoe boxes are expected to carry a UPC per style, color, size, and width (**Confirm** on a Stacy Adams, Florsheim, and Johnston & Murphy box). If so:
   - Intake for shoes is a box scan, not slip parsing. Store the UPC on the item at first receipt; later receipts match exactly.
   - The register can scan the box, so shoes need no printed labels.
@@ -793,7 +793,7 @@ An adapter is everything Claude needs to read one vendor's documents and transla
 | Garment types | Shoes |
 | Documents with goods | **TBD** |
 | Code grammar | Stacy Adams `{style}-{color code}` (e.g. `25066-221`), used as Vendor ID; Florsheim similar (`15216-001`) — **Confirm** |
-| Garment type on slip | Not needed; all shoes. Leaf by style description (§4.14) |
+| Garment type on slip | Not needed; all shoes go to the Shoes category (§4.14) |
 | Fit on slip | Width code: `M`, `W` (Classics `D`, `3E`) |
 | Color on slip | Color code; names from catalog (001 Black, 221 Cognac, 226 Brandy, …) |
 | Size on slip | **TBD** |
@@ -835,6 +835,7 @@ Adapters not started: Peerless Clothing, Eisenberg, Paris By Night, Retro Paris,
    - creates missing variants in their matrices;
    - creates a purchase order for the vendor with the approved lines, quantities, and costs;
    - receives the purchase order, which adds stock and records cost.
+   - sets each received item's default cost to the cost on that invoice (standing rule, decided 2026-11-05).
 7. **Claude reports** what was written, with the purchase order number.
 
 Nothing is written to Lightspeed before step 5.
@@ -845,6 +846,8 @@ Nothing is written to Lightspeed before step 5.
 |---|---|---|
 | Invoice, or slip with invoice | Invoiced cost per line | Final |
 | Packing slip without costs | Item's default cost | Flagged **cost pending**; reconciled when the invoice arrives |
+
+**Default cost follows the latest invoice (standing rule, decided 2026-11-05).** Whenever an invoice is ingested, each item on it gets its default cost set to that invoice's cost per line. A packing slip without costs changes no default cost; the invoice does when it arrives. New matrix sub-items also take the latest invoice cost, not the old item's cost.
 
 Which documents each vendor ships with the goods: **TBD** (§13).
 
@@ -917,7 +920,7 @@ The store does not rent. No rental tracking.
 2. Active vendors with no current lines in the data — MM Fashion & Design, Braveman, Nevima International, Coppley, Forsyth of Canada, Dazi (garments); Pacific Silk, Trans Pacific Wholesale, Top Circle Hosiery Mills (accessories): what brands and lines does the store buy from each?
 3. Does Gruppo Bravo supply Stacy Adams? (7 shoe items list Gruppo Bravo as vendor.)
 4. Are Paris By Night and Retro Paris the same company? Is Stacy Adams ordered through Weyco or a separate account?
-5. Portly encoding (§4.1 Notes).
+5. ~~Portly encoding~~ — resolved: Portly is a Fit value (§4.1).
 6. Every-inch vs. even waists for pants; half sizes and width codes for Florsheim and Johnston & Murphy (Stacy Adams resolved in §4.14).
 7. Stacy Adams styles not in the Fall 2026 catalog (Appendix B.2): does the store still order any of them? Default is Sell through.
 8. Price tiers within lines (Renoir 201 family, Gruppo brands, Pellagio Riserva).
@@ -997,7 +1000,7 @@ Shirts: Marquis / Vitarelli $44.95; Christopher Lena $59.50.
 
 One matrix per style. Stacy Adams style numbers, catalog colors, categories, and size runs are from the Stacy Adams Fall 2026 catalog. Vendor ID per item is `{style}-{color code}` (e.g. `25066-221`); the Color attribute is the catalog color name.
 
-**Category rule** (from the catalog's style description): name includes *Boot* → Boots; *Sandal*, *Sneaker*, *Driving Moc*, or *Perfed* → Casual; all other oxfords, laces, monk straps, and slip-ons → Dress.
+**Category:** all shoe matrices go in Shoes (§4.14, decided 2026-11-05). The Category column below is superseded.
 
 ### B.1 Stacy Adams — styles in the Fall 2026 catalog (Weyco Group)
 
@@ -1132,6 +1135,7 @@ Maps every current item to its target matrices and states what happens to it. Bu
 
 Rules for every disposition:
 
+- **Nothing is zeroed or archived before the manual count.** Until an item's section has been counted, the old item keeps its quantity and all its fields; the only change is its description, renamed to `{name} (OLD)` (e.g. `Maddox (OLD)`).
 - **Archive, never delete.** Sales history is attached to the old items and must stay reportable.
 - **Zero before archive.** Placeholders carry large negative quantities (e.g. −1,027 on standard ties) that distort inventory value. **Confirm** whether Lightspeed allows archiving an item with nonzero stock.
 - **Vendor status.** All vendors in §5.1–5.2 are confirmed active. "Sell through" rows for active vendors (MM Fashion, Braveman, Nevima, Peerless legacy styles, Marina SB2-21201, San Malone J60313) refer to discontinued styles, not discontinued vendors; those vendors' current lines get matrices once identified (§13).

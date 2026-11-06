@@ -775,16 +775,20 @@ def update_purchase_order(
     ordered_date: Annotated[str | None, Field(description="YYYY-MM-DD; puts the PO in Ordered.")] = None,
     received_date: Annotated[str | None, Field(description="YYYY-MM-DD; puts the PO in Check In.")] = None,
     incidentals: Incidentals = None,
+    shipping_split: Annotated[str | None, Field(description="How the PO's shipping reaches item costs: 'evenly' "
+                                                "(split onto the items by quantity, the store's setting) or 'total' "
+                                                "(not applied to items). Set it before check-in.")] = None,
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:
     """Change a PO's reference, shipping or other costs (or its itemized incidentals, which replace the
-    breakdown kept on it), or its ordered / received date (which move it to Ordered / Check In;
-    Lightspeed needs at least one line for that). Never marks it finished: that and Add Received To
-    Inventory stay clicks in Lightspeed."""
+    breakdown kept on it), how its shipping is split onto item costs, or its ordered / received date
+    (which move it to Ordered / Check In; Lightspeed needs at least one line for that). Never marks it
+    finished: that and Add Received To Inventory stay clicks in Lightspeed. New POs (create_purchase_order,
+    intake_invoice) are always created with shipping split evenly by quantity."""
     return run(lambda w: w.update_purchase_order(order_id, ref_num, ship_cost, other_cost, ordered_date,
                                                  received_date, dry_run, confirm_code,
-                                                 [i.model_dump() for i in incidentals or []]), writer)
+                                                 [i.model_dump() for i in incidentals or []], shipping_split), writer)
 
 
 class PoLineEdit(BaseModel):
@@ -858,8 +862,9 @@ def intake_invoice(
     """Enter a whole invoice or packing slip in one approval. Read the document, call
     match_invoice_lines first and resolve every line, then call this. The plan: create the PO (or use
     order_id; a reference already used for this vendor is refused), create missing items (variants
-    in a matrix with their price, or standalone items), save vendor numbers, add or update the PO
-    lines at the invoice's unit cost with what was received, and set the PO's ordered date and Check In.
+    in a matrix with their price, or standalone items), save vendor numbers, set each existing item's
+    default cost to the invoice's unit cost (standing rule), add or update the PO lines at that cost
+    with what was received, and set the PO's ordered date and Check In.
     The document's extra charges (freight, handling, hangers, credits) go in incidentals, one by one.
     Stock changes only when the user clicks Add Received To Inventory on the PO in Lightspeed (no API
     call exists for it): always tell them. A vendor (new_vendor) or brand (new_item.new_brand) that
