@@ -17,6 +17,19 @@ def test_three_piece_spellings_are_caught(text):
         rules.check_not_three_piece(text)
 
 
+@pytest.mark.parametrize("text", ["3 pc Suit", "3-piece", "Three Piece", "3PCS", "3 Pieces"])
+def test_descriptions_spell_three_piece_as_3pc(text):
+    with pytest.raises(RuleViolation, match="Write '3pc'"):
+        rules.check_three_piece_spelling(text)
+    rules.check_three_piece_spelling("Caravelli 3pc Suit Black 42R Slim")
+
+
+def test_a_3pc_suit_matrix_sits_in_the_suit_category():
+    assert rules.check_garment_type("3pc suit", "Caravelli 3pc Suit", "Suits/Suit").name == "3pc suit"
+    assert rules.check_garment_type("3pc", "Caravelli 3pc Suit", "Suits/Suit").name == "3pc suit"
+    assert rules.check_plain_description("Caravelli 3pc Suit", "matrix description") == "Caravelli 3pc Suit"
+
+
 @pytest.mark.parametrize("text", ["2pc Suit", "Suit", "Vest", "Slim 32"])
 def test_two_piece_and_plain_words_pass(text):
     rules.check_not_three_piece(text)

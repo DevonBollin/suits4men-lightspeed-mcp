@@ -23,7 +23,8 @@ Lightspeed R-Series Inventory Structure", docs/inventory-structure.md, §1, §2 
   * Size is the one attribute with a store format, per garment type (SIZE_FORMATS):
     40R for jackets, suits and vests; the waist alone for pants (stocked uncut);
     '15.5 34/35' for shirts; 10.5 for shoes; S-6XL for the rest.
-  * No 3-piece items: a 3pc is stored as a suit plus a vest.
+  * A 3-piece bought as one SKU is one item in its line's '{Line} 3pc Suit' matrix (revised
+    2026-11-06, §1.5); "3pc" is the one spelling. Attribute values never say 3-piece.
   * No boys' items.
   * Matrix descriptions are plain language, with no vendor codes.
   * Every item gets its own custom SKU; duplicates are refused.
@@ -84,6 +85,8 @@ class Garment:
 
 GARMENTS = {g.name: g for g in (
     Garment("suit", "MT1", "jacket", ("suit", "suits", "2pc"), ("suits", "suit")),
+    # Shares Suits / Suit with the 2pc (no category of its own: the category says "suit").
+    Garment("3pc suit", "MT1", "jacket", ("3pc suit",), ()),
     Garment("tuxedo", "MT1", "jacket", ("tuxedo", "tuxedos", "tux", "tailcoat"), ("tuxedos",)),
     Garment("tux jacket", "MT1", "jacket", ("tuxedo jacket", "tux jacket", "dinner jacket"), ("tux & dinner jackets",)),
     Garment("sport coat", "MT1", "jacket", ("sport coat", "sportcoat", "blazer", "jacket"),
@@ -106,6 +109,7 @@ GARMENTS = {g.name: g for g in (
 
 # Other names for a garment type, as create_matrix may be given it.
 GARMENT_ALIASES = {
+    "3pc": "3pc suit", "3-piece suit": "3pc suit", "three piece suit": "3pc suit", "3 piece suit": "3pc suit",
     "2pc": "suit", "2pc suit": "suit", "2-piece suit": "suit", "two piece suit": "suit", "tux": "tuxedo",
     "tuxedo jacket": "tux jacket", "dinner jacket": "tux jacket", "blazer": "sport coat", "suit vest": "vest",
     "tux vest": "vest", "tuxedo vest": "vest", "top coat": "topcoat", "outerwear jacket": "jacket",
@@ -123,7 +127,7 @@ DESCRIPTION_GARMENTS = (
     ("sweater", "sweater"), ("cardigan", "sweater"), ("quarter-zip", "sweater"), ("denim", "casual pants"),
     ("jeans", "casual pants"), ("shirt", "dress shirt"), ("vest", "vest"), ("pants", "pants"), ("pant", "pants"),
     ("trousers", "pants"), ("slacks", "pants"), ("belt", "belt"), ("tuxedo", "tuxedo"), ("tux", "tuxedo"),
-    ("tailcoat", "tuxedo"), ("suit", "suit"), ("suits", "suit"), ("2pc", "suit"),
+    ("tailcoat", "tuxedo"), ("3pc suit", "3pc suit"), ("suit", "suit"), ("suits", "suit"), ("2pc", "suit"),
 )
 
 PANTS_WORDS = re.compile(r"\b(pant|pants|trouser|trousers|slack|slacks)\b", re.IGNORECASE)
@@ -138,7 +142,7 @@ BOYS_PATTERN = re.compile(r"\b(boy|boys|boy's|boys'|kid|kids|kid's|child|childre
 # Words with digits that are still plain language, e.g. "Super 120s", "2pc",
 # "2-button", "100%". Any other word containing a digit is treated as a vendor
 # code (like "320-0S2" or "A0000200IX") and refused in a matrix description.
-PLAIN_WORDS_WITH_DIGITS = re.compile(r"^(\d{2,3}'?s|2pc|\d-button|\d+%)$", re.IGNORECASE)
+PLAIN_WORDS_WITH_DIGITS = re.compile(r"^(\d{2,3}'?s|2pc|3pc|\d-button|\d+%)$", re.IGNORECASE)
 
 # Sizes, allowed in an item's description (a matrix child is "Caravelli Black 42R Slim")
 # but not in a matrix's: suit chest + length (42R, 40XL, 50S), waist (34), shirt neck
@@ -159,12 +163,22 @@ def clean(value) -> str:
 
 
 def check_not_three_piece(*texts: str) -> None:
+    """Attribute values and garment words: never 3-piece."""
     for text in texts:
         if text and THREE_PIECE_PATTERN.search(text):
             raise RuleViolation(
-                f"Refused: '{text}' looks like a 3-piece item. The store has no 3-piece items: a 3pc is "
-                "stored as a suit plus a vest, each in its own matrix."
+                f"Refused: '{text}' looks like a 3-piece value. A 3pc is its own item in its line's 3pc matrix "
+                "('{Line} 3pc Suit'); values (color, size, fit) never say 3-piece."
             )
+
+
+def check_three_piece_spelling(*texts: str) -> None:
+    """Descriptions may name a 3pc (§1.5, revised 2026-11-06), spelled '3pc' only."""
+    for text in texts:
+        for m in THREE_PIECE_PATTERN.finditer(text or ""):
+            if m.group(0).lower() != "3pc":
+                raise RuleViolation(f"Refused: '{text}' spells 3-piece as '{m.group(0)}'. Write '3pc', e.g. "
+                                    "'Caravelli 3pc Suit'.")
 
 
 def is_boys(text: str | None) -> bool:
@@ -206,7 +220,7 @@ def check_plain_description(description: str, what: str = "description", allow_s
         raise RuleViolation(f"Refused: the {what} is empty.")
     if len(description) > MAX_DESCRIPTION_LENGTH:
         raise RuleViolation(f"Refused: the {what} is {len(description)} characters; Lightspeed allows {MAX_DESCRIPTION_LENGTH}.")
-    check_not_three_piece(description)
+    check_three_piece_spelling(description)
     check_not_boys(description)
     codes = vendor_codes_in(description, allow_sizes)
     if codes:
@@ -250,21 +264,23 @@ def check_garment_type(garment_type: str, description: str, category_path: str |
     """A new matrix's garment type: one of GARMENTS (or an alias), named in its description, and (when its
     category holds a garment type) the one its category holds."""
     name = clean(garment_type).lower()
-    check_not_three_piece(name)
     check_not_boys(name)
     name = GARMENT_ALIASES.get(name, name)
     if name not in GARMENTS:
         raise RuleViolation(
             f"Refused: garment type '{garment_type}' is not one of {', '.join(GARMENTS)}. Matrices are split by "
-            "garment type; a 3pc is a suit plus a vest."
+            "garment type; a 3pc bought as one SKU is '3pc suit'."
         )
     garment = GARMENTS[name]
     if not names_garment(garment, description):
         raise RuleViolation(
             f"Refused: the matrix description '{description}' does not say it is a {garment.name}. Put the garment in "
-            f"the description (one of: {', '.join(garment.words)}), e.g. 'Caravelli {garment.words[0].title()}'."
+            f"the description (one of: {', '.join(garment.words)}), e.g. 'Caravelli "
+            f"{garment.words[0] if any(c.isdigit() for c in garment.words[0]) else garment.words[0].title()}'."
         )
     held = garment_for_category(category_path) if category_path is not None else None
+    if held is GARMENTS["suit"] and garment.name == "3pc suit":  # the 3pc shares the suit category
+        held = garment
     if held and held is not garment:
         raise RuleViolation(
             f"Refused: category '{category_path}' holds {held.name} matrices, not {garment.name}. Every matrix sits in "

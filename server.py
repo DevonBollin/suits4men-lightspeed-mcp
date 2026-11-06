@@ -139,7 +139,8 @@ for tailored clothing and dress and tux shirts, MT2 Color/Size/Width for shoes, 
 without a fit, MT4 Color for one-size accessories; a matrix sits in its garment type's category and its
 description names the garment; matrices by garment type, never color; vendor naming kept as is, Fit 'Standard'
 when the vendor names none; sizes in the store's format: 40R, waist only for pants, '15.5 34/35' for shirts,
-10.5 for shoes, S-6XL otherwise; no 3-piece or boys' items; plain descriptions; one unique 6-digit custom SKU
+10.5 for shoes, S-6XL otherwise; a 3pc bought as one SKU is one item in its line's '{Line} 3pc Suit' matrix
+(spelled '3pc'); no boys' items; plain descriptions; one unique 6-digit custom SKU
 per item) are enforced: a refusal says which rule.
 """
 
@@ -546,7 +547,7 @@ class Receipt(BaseModel):
 @write_tool
 def create_matrix(
     description: Annotated[str, Field(description="Plain-language matrix description naming the garment type, no vendor codes or colors, e.g. 'Giorgio Fiorelli Vest'.")],
-    garment_type: Annotated[str, Field(description="The draft's garment type: suit (2-piece), tuxedo, tux jacket, sport coat, vest (suit or tux vest), topcoat, jacket (outerwear), casual vest, pants (dress), casual pants (and denim), dress shirt, tux shirt, sweater, shoes, belt, accessory. No 3-piece.")],
+    garment_type: Annotated[str, Field(description="The draft's garment type: suit (2-piece), tuxedo, tux jacket, sport coat, vest (suit or tux vest), topcoat, jacket (outerwear), casual vest, pants (dress), casual pants (and denim), dress shirt, tux shirt, sweater, shoes, belt, accessory; '3pc suit' for a line's 3pc matrix (Suits/Suit, e.g. 'Caravelli 3pc Suit').")],
     category_id: Annotated[int, Field(description="Category for the matrix (list_categories), e.g. 83 Suits/Suit.")],
     vendor_id: Annotated[int, Field(description="Default vendor (list_vendors).")],
     manufacturer_id: Annotated[int | None, Field(description="Manufacturer / brand (list_manufacturers).")] = None,
@@ -564,7 +565,7 @@ def create_matrix(
     must be the one that holds that garment type when it holds one (e.g. Suits/Tuxedos holds
     tuxedos). Description: '{Brand} {Line} {Garment}', e.g. 'Mantoni Wool Suit'; shoes
     '{Brand} {Style}', e.g. 'Stacy Adams Dickinson'. Values are added later by add_matrix_variants.
-    Refuses a description with a vendor code or a color, a 3-piece or boys' matrix, or a
+    Refuses a description with a vendor code or a color, a boys' matrix, 3-piece spelled other than '3pc', or a
     description that is already used."""
     return run(lambda w: w.create_matrix(description, garment_type, category_id, vendor_id, manufacturer_id,
                                          default_cost, price, dry_run, confirm_code, attribute_set_id), writer)
@@ -643,7 +644,7 @@ def add_po_lines(
     confirm_code: ConfirmCode = None,
 ) -> str:
     """Add lines to an open purchase order: one line per item. Refuses items already on the PO,
-    archived items, and 3-piece or boys' items. Warns about catch-all items not in a matrix, items
+    archived items, and boys' items. Warns about catch-all items not in a matrix, items
     without a custom SKU, negative stock, and items from another vendor. Receives nothing."""
     return run(lambda w: w.add_po_lines(order_id, [line.model_dump() for line in lines], dry_run, confirm_code), writer)
 
@@ -747,7 +748,7 @@ def create_items(
 ) -> str:
     """Create items outside any matrix (shirts, ties, shoes, accessories), each with its own custom
     SKU (the next free one unless given), cost, Default price and the store's tax class. Refuses
-    pants (they go in a pants matrix), 3-piece or boys' items, vendor codes in the description, and
+    pants (they go in a pants matrix), boys' items, vendor codes in the description, and
     a description an active item already has. Warns about suits, tuxedos and vests, which usually
     belong in a matrix."""
     return run(lambda w: w.create_items([i.model_dump() for i in items], dry_run, confirm_code), writer)

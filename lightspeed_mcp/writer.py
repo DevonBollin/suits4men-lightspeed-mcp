@@ -622,7 +622,7 @@ class InventoryWriter:
         except RuleViolation as e:
             raise RuleViolation(f"{e} Matrix {matrix_id} '{matrix_desc}' can't take new items: build a new matrix of "
                                 "the right type and move its items there (move_items_into_matrix).") from None
-        rules.check_not_three_piece(matrix_desc)
+        rules.check_three_piece_spelling(matrix_desc)
         rules.check_not_boys(matrix_desc, category_path)
         return matrix, matrix_desc, garment, slots
 
@@ -1074,7 +1074,7 @@ class InventoryWriter:
                     raise RuleViolation(f"Refused: item {item_id} was not found.")
                 if fmt.flag(item.get("archived")):
                     raise RuleViolation(f"Refused: {item_label(item)} is archived.")
-                rules.check_not_three_piece(fmt.text(item.get("description")) or "")
+                rules.check_three_piece_spelling(fmt.text(item.get("description")) or "")
                 if rules.is_boys(fmt.text(item.get("description"))):  # existing items: received, never created
                     warnings.append(rules.sell_through_note(item_label(item)))
                 if item_id in existing:
@@ -1222,7 +1222,7 @@ class InventoryWriter:
                 current_matrix = fmt.ref_id(item.get("itemMatrixID"))
                 if current_matrix == int(matrix_id):
                     raise RuleViolation(f"Refused: {item_label(item)} is already in matrix {matrix_id}.")
-                rules.check_not_three_piece(fmt.text(item.get("description")) or "")
+                rules.check_three_piece_spelling(fmt.text(item.get("description")) or "")
                 rules.check_not_boys(fmt.text(item.get("description")) or "")
                 moves.append((item, self._clean_values(entry, item_label(item), slots), current_matrix))
             self._check_matrix_values(matrix_id, matrix, garment, [values for _, values, _ in moves], warnings, slots)
@@ -1940,7 +1940,7 @@ class InventoryWriter:
                 else:
                     item = m.item
                     desc = fmt.text(item.get("description")) or ""
-                    rules.check_not_three_piece(desc)
+                    rules.check_three_piece_spelling(desc)
                     if rules.is_boys(desc):  # existing items: received, never created
                         warnings.append(f"Line {m.number}: " + rules.sell_through_note(item_label(item)))
                     item_refs[m.number] = str(item.get("itemID"))
