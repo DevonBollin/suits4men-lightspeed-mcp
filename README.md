@@ -349,6 +349,12 @@ invoices, each an object of `intake_invoice`'s arguments (`vendor_id`,
   items, warnings), the list of new items, and one confirm code.
 - An invoice whose number is already a PO for its vendor is skipped, so a
   batch can be re-run after a stop.
+- Lightspeed allows about one request a second, so reads are shared: the dry
+  run reads each thing once for the whole batch, and the send reads afresh
+  once per invoice (after the one before it was sent), not for the whole
+  batch up front. The send works from the dry run's plan file, whose confirm
+  code is rebuilt from its contents: an edited plan file, an edited invoice
+  file or a missing plan file is refused, and a new dry run is needed.
 - When sent, each invoice's plan is rebuilt just before it goes. A variant
   that several invoices need is created by the first and found as existing by
   the rest; otherwise the plan must do exactly what it did at the dry run, or

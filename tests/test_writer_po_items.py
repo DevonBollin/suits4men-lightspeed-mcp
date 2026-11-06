@@ -782,8 +782,21 @@ def test_intake_batch_send_needs_the_matching_code(writer, fake_api, write_switc
     path = _invoice_file(tmp_path, [INVOICE])
     with pytest.raises(WriteRefused, match="confirm_code"):
         writer.intake_invoices(path, 1, 1, dry_run=False)
-    with pytest.raises(WriteRefused, match="does not match"):
+    with pytest.raises(WriteRefused, match="no readable dry-run plan file"):
         writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code="0000000000")
+    code = writer.intake_invoices(path, 1, 1)["confirm_code"]
+    with pytest.raises(WriteRefused, match="not the one in this batch's plan file"):
+        writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code="0000000000")
+    plan_file = tmp_path / "batch plan 1-1.json"
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    plan["entries"][0]["sig"]["lines"][0][1] = "99"  # an edited plan file
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    with pytest.raises(WriteRefused, match="doesn't match its confirm code"):
+        writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code=code)
+    writer.intake_invoices(path, 1, 1)
+    _invoice_file(tmp_path, [{**INVOICE, "ship_cost": 41}])  # an edited invoice file
+    with pytest.raises(WriteRefused, match="invoice file changed"):
+        writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code=code)
     assert fake_api.requests == []
 
 
@@ -791,15 +804,15 @@ def test_intake_batch_stops_when_an_invoice_changed(writer, fake_api, write_swit
     turn_on(write_switch)
     path = _invoice_file(tmp_path, [INVOICE, SECOND])
     code = writer.intake_invoices(path, 1, 2)["confirm_code"]
-    real = writer._intake_signature
+    real = InventoryWriter._intake_signature
     calls = {"n": 0}
 
     def drifting(plan):
         calls["n"] += 1
-        sig = real(plan)
-        return {**sig, "lines": sig["lines"] + [["something else", 1, "1.00", "1"]]} if calls["n"] > 2 else sig
+        sig = real(writer, plan)
+        return {**sig, "lines": sig["lines"] + [["something else", 1, "1.00", "1"]]}  # differs at the send
 
-    monkeypatch.setattr(writer, "_intake_signature", drifting)
+    monkeypatch.setattr(InventoryWriter, "_intake_signature", lambda self, plan: drifting(plan))
     result = writer.intake_invoices(path, 1, 2, dry_run=False, confirm_code=code)
     assert result["finished"] is False and "changed" in result["invoices"][0]["stopped"]
     assert fake_api.requests == []
@@ -844,17 +857,47 @@ def test_intake_batch_records_an_invoice_whose_plan_fails_to_rebuild(writer, fak
     turn_on(write_switch)
     path = _invoice_file(tmp_path, [SECOND])
     code = writer.intake_invoices(path, 1, 1)["confirm_code"]
-    real, calls = writer.intake_invoice, []
+    def refusing(self, *args, **kwargs):  # the rebuild just before sending is refused
+        raise RuleViolation("Refused: lines 10 and 12 are the same item.")
 
-    def refusing(*args, **kwargs):  # the batch check passes; the rebuild just before sending is refused
-        calls.append(1)
-        if len(calls) > 1:
-            raise RuleViolation("Refused: lines 10 and 12 are the same item.")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(writer, "intake_invoice", refusing)
+    monkeypatch.setattr(InventoryWriter, "intake_invoice", refusing)
     result = writer.intake_invoices(path, 1, 1, dry_run=False, confirm_code=code)
     assert result["finished"] is False and "same item" in result["invoices"][0]["stopped"]
     saved = json.loads((tmp_path / "batch result 1-1.json").read_text(encoding="utf-8"))
     assert "same item" in saved["invoices"][0]["stopped"]
     assert fake_api.requests == []
+
+
+def test_intake_batch_dry_run_reads_each_thing_once(writer, reads, tmp_path):
+    """Lightspeed allows about a request a second: the batch's invoices share their reads."""
+    path = _invoice_file(tmp_path, [INVOICE])
+    reads.calls.clear()
+    writer.intake_invoices(path, 1, 1)
+    one = len(reads.calls)
+    path = _invoice_file(tmp_path, [INVOICE, {**INVOICE, "invoice_number": "INV-7003"},
+                                    {**INVOICE, "invoice_number": "INV-7004"}])
+    reads.calls.clear()
+    writer.intake_invoices(path, 1, 3)
+    assert len(reads.calls) < one + 6  # two more ref checks and little else, not three times the reads
+
+
+def test_intake_batch_send_rereads_after_each_invoice(writer, reads, fake_api, write_switch, tmp_path):
+    turn_on(write_switch)
+    orders, items = iter(["900", "901"]), iter(["2501", "2502", "2503", "2504"])
+
+    def api(request):
+        path = request.url.path.split("/Account/12345/")[1]
+        if path == "Order.json" and request.method == "POST":
+            return httpx.Response(200, json={"Order": {"orderID": next(orders)}})
+        if path == "Item.json" and request.method == "POST":
+            return httpx.Response(200, json={"Item": {"itemID": next(items)}})
+        return httpx.Response(200, json={path.split("/")[0].removesuffix(".json"): {"ok": "1"}})
+
+    fake_api.handler = api
+    path = _invoice_file(tmp_path, [INVOICE, SECOND])
+    code = writer.intake_invoices(path, 1, 2)["confirm_code"]
+    reads.calls.clear()
+    assert writer.intake_invoices(path, 1, 2, dry_run=False, confirm_code=code)["finished"] is True
+    every_item = '["ItemVendorNums", "ItemAttributes", "ItemShops"]'  # the matcher's read of every item
+    item_loads = [c for c in reads.calls if c[0] == "Item.json" and (c[1] or {}).get("load_relations") == every_item]
+    assert len(item_loads) == 2  # one fresh read per invoice; no re-check of the whole batch first

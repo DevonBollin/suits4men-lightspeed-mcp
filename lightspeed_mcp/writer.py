@@ -31,6 +31,7 @@ unconfirmed on the live account, is in NOTES.md ("Phase 2: writes").
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -286,6 +287,42 @@ class SkuAllocator:
         if not self.picked:
             return ""
         return f" ({self.picked} picked automatically, continuing after the highest in use, {self.highest})"
+
+
+class BatchReadCache:
+    """The read client for one intake_invoices batch: each GET is made once and reused until clear().
+
+    Lightspeed allows about one request a second, and every invoice's plan reads the same things (every
+    item with its vendor numbers, the matrices, the SKUs in use). The dry run makes no writes, so its
+    reads are shared by the whole batch; the send clears the cache after each invoice, so the next one
+    sees what it created. Copies are returned, so a caller changing a record can't change the cache."""
+
+    def __init__(self, client):
+        self._client = client
+        self._cache: dict[str, object] = {}
+
+    def __getattr__(self, name):  # anything else (account_id, tokens, limiter) is the real client's
+        return getattr(self._client, name)
+
+    def _key(self, *parts) -> str:
+        return json.dumps(parts, sort_keys=True, default=str)
+
+    def get(self, path: str, params: dict | None = None) -> dict:
+        key = self._key("get", path, params)
+        if key not in self._cache:
+            self._cache[key] = self._client.get(path, params)
+        return copy.deepcopy(self._cache[key])
+
+    def get_all(self, path: str, params: dict | None = None, max_records: int | None = None,
+                record_key: str | None = None) -> tuple[list[dict], bool]:
+        key = self._key("get_all", path, params, max_records, record_key)
+        if key not in self._cache:
+            extra = {"record_key": record_key} if record_key is not None else {}
+            self._cache[key] = self._client.get_all(path, params, max_records, **extra)
+        return copy.deepcopy(self._cache[key])
+
+    def clear(self) -> None:
+        self._cache.clear()
 
 
 class InventoryWriter:
@@ -2151,25 +2188,45 @@ class InventoryWriter:
                 raise RuleViolation(f"Refused: the file has an invoice intake_invoice wouldn't take: {e}") from None
         last = int(first) + len(data[int(first) - 1:int(first) - 1 + int(count)]) - 1
         stem = Path(path).with_suffix("")
+        plan_file, result_file = Path(f"{stem} plan {first}-{last}.json"), Path(f"{stem} result {first}-{last}.json")
+        cache = BatchReadCache(self.client)
+        batch = InventoryWriter(InventoryReader(cache), self.writes)  # its own reads; the shared writer is untouched
+        if not dry_run:
+            # The dry run's plan file holds what each invoice was checked to do. The code is rebuilt from it, so
+            # an edited plan file, an edited invoice file or a different range doesn't match the approval.
+            entries = self._approved_entries(plan_file, digest, int(first), int(count), confirm_code.strip())
+            return batch._batch_send(data, entries, confirm_code.strip(), result_file, cache)
         # A long batch outlasts the chat's wait, so what the chat would see is also written to files.
         refused_file = Path(f"{stem} refused {first}-{last}.json")
         try:
-            entries = self._intake_batch(data, int(first), int(count))
+            entries = batch._intake_batch(data, int(first), int(count))
         except RuleViolation as e:
             refused_file.write_text(json.dumps({"refused": str(e), "at": datetime.now().isoformat(timespec="seconds")},
                                                indent=1, ensure_ascii=False), encoding="utf-8")
             raise
         refused_file.unlink(missing_ok=True)
         code = self._batch_code(digest, int(first), int(count), entries)
-        if dry_run:
-            return self._batch_dry_run(entries, code, Path(f"{stem} plan {first}-{last}.json"), path)
-        if confirm_code.strip() != code:
-            raise WriteRefused(f"Refused: confirm_code '{confirm_code}' does not match this batch (now '{code}'). The "
-                               "file or the data in Lightspeed changed since the dry run. Nothing was sent. Run the dry "
-                               "run again and show the user the new summary.")
-        return self._batch_send(data, entries, code, Path(f"{stem} result {first}-{last}.json"))
+        return self._batch_dry_run(entries, code, plan_file, path, digest, int(first), int(count))
 
-    def _batch_dry_run(self, entries: list[dict], code: str, plan_file: Path, path: str) -> dict:
+    def _approved_entries(self, plan_file: Path, digest: str, first: int, count: int, code: str) -> list[dict]:
+        def refuse(why: str):
+            raise WriteRefused(f"Refused: {why} Nothing was sent. Run the dry run again and show the user the new "
+                               "summary.")
+        try:
+            saved = json.loads(plan_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            refuse(f"there is no readable dry-run plan file for this batch ({plan_file.name}).")
+        if saved.get("confirm_code") != code:
+            refuse(f"confirm_code '{code}' is not the one in this batch's plan file ('{saved.get('confirm_code')}').")
+        entries = saved.get("entries")
+        if saved.get("file_sha256") != digest or not isinstance(entries, list):
+            refuse("the invoice file changed since the dry run.")
+        if self._batch_code(digest, first, count, entries) != code:
+            refuse("the plan file doesn't match its confirm code.")
+        return entries
+
+    def _batch_dry_run(self, entries: list[dict], code: str, plan_file: Path, path: str, digest: str, first: int,
+                       count: int) -> dict:
         detail, rows, new_items = [], [], {}
         for e in entries:
             if "skip" in e:
@@ -2207,11 +2264,14 @@ class InventoryWriter:
                              "follow it in the result file or the write log."
                              + ("" if writes_on else " Writes are currently turned off on this computer.")),
         })
-        plan_file.write_text(json.dumps({"confirm_code": code, "result": result, "invoices": detail}, indent=1,
-                                        ensure_ascii=False), encoding="utf-8")
+        saved_entries = [{k: e[k] for k in ("n", "invoice", "skip", "sig") if k in e} for e in entries]
+        plan_file.write_text(json.dumps({"confirm_code": code, "file_sha256": digest, "first": first, "count": count,
+                                         "entries": saved_entries, "result": result, "invoices": detail},
+                                        indent=1, ensure_ascii=False, default=str), encoding="utf-8")
         return result
 
-    def _batch_send(self, data: list[dict], entries: list[dict], code: str, result_file: Path) -> dict:
+    def _batch_send(self, data: list[dict], entries: list[dict], code: str, result_file: Path,
+                    cache: BatchReadCache | None = None) -> dict:
         results = []
 
         def save(finished: bool, note: str | None = None) -> dict:
@@ -2229,8 +2289,12 @@ class InventoryWriter:
                     results.append({"n": e["n"], "invoice": e["invoice"], "skipped": e["skip"]})
                     continue
                 invoice = data[e["n"] - 1]
+                if cache is not None:
+                    cache.clear()  # this invoice is planned against Lightspeed as it is now
                 try:
                     plan = self.intake_invoice(**invoice, _plan_only=True)
+                    if len(plan.requests) > plan.max_requests:
+                        raise RuleViolation(f"{len(plan.requests)} requests; the limit is {plan.max_requests}.")
                 except Exception as error:  # noqa: BLE001 - recorded, then the batch stops
                     results.append({"n": e["n"], "invoice": e["invoice"],
                                     "stopped": f"its plan could not be rebuilt; not sent: {error}"})
