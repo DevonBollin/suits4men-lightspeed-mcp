@@ -80,3 +80,24 @@ def test_given_skus_and_repeats_are_refused(writer, tmp_path):
             {"color": "Cobalt", "size": "42R", "fit": "Slim", "custom_sku": "013900"}]}]))
     with pytest.raises(RuleViolation, match="listed twice"):
         writer.add_variants_from_file(_file(tmp_path, [GROUPS[0], GROUPS[0]]))
+
+
+def test_a_refused_dry_run_leaves_its_reason_in_a_file(writer, tmp_path):
+    """A long dry run outlasts the chat's wait, so the refusal is also written beside the file."""
+    from lightspeed_mcp.rules import RuleViolation
+    path = _file(tmp_path, [GROUPS[0], GROUPS[0]])
+    with pytest.raises(RuleViolation):
+        writer.add_variants_from_file(path)
+    assert "listed twice" in json.loads((tmp_path / "variants refused.json").read_text(encoding="utf-8"))["refused"]
+    _file(tmp_path, GROUPS)
+    writer.add_variants_from_file(path)
+    assert not (tmp_path / "variants refused.json").exists() and not (tmp_path / "variants progress.json").exists()
+
+
+def test_the_dry_run_reads_each_matrix_once(writer, reads, tmp_path):
+    groups = [{**GROUPS[0], "cost": cost, "variants": [{"color": "Teal", "size": size, "fit": "Slim"}]}
+              for cost, size in ((60, "40R"), (61, "42R"), (62, "44R"))]
+    reads.calls.clear()
+    writer.add_variants_from_file(_file(tmp_path, groups))
+    children = [c for c in reads.calls if c[0] == "Item.json" and c[1].get("itemMatrixID") == "7"]
+    assert len(children) == 1

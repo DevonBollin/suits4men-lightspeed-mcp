@@ -2475,7 +2475,7 @@ class InventoryWriter:
                                         "{color, size, fit, custom_sku?, upc?}.")
         return data, hashlib.sha256(raw).hexdigest()
 
-    def _variants_chunks(self, data: list[dict], sku_hint: dict | None = None) -> tuple[list[dict], list[str], dict]:
+    def _variants_chunks(self, data: list[dict], progress=None) -> tuple[list[dict], list[str], dict]:
         """The file's groups as calls of at most MAX_REQUESTS_PER_CALL new variants, without the combinations
         each matrix already has (so a dry run after a partly sent file plans only the rest), each variant with
         its SKU (given, or the next free one). Returns (chunks, warnings, counts)."""
@@ -2484,10 +2484,13 @@ class InventoryWriter:
         seen: set[tuple] = set()
         pending: list[tuple[dict, list[dict]]] = []
         for n, g in enumerate(data, 1):
+            if progress:
+                progress(f"reading group {n} of {len(data)}")
             mid = int(g["matrix_id"])
             matrix, _, _, slots = self._target_matrix(mid)
-            children, _ = self.client.get_all("Item.json", {"itemMatrixID": str(mid), "archived": "true",
-                                                            "load_relations": relations("ItemAttributes")})
+            children, _ = self.client.get_all("Item.json", {
+                "itemMatrixID": str(mid), "archived": "true",
+                "load_relations": relations("ItemAttributes", "Tags", "TagRelations")})
             have = {tuple(v.lower() for v in intake.attribute_values(c)) for c in children}
             keep = []
             for v in g["variants"]:
@@ -2553,11 +2556,33 @@ class InventoryWriter:
         plan_file, result_file = Path(f"{stem} plan.json"), Path(f"{stem} result.json")
         if not dry_run:
             return self._variants_send(plan_file, result_file, digest, confirm_code.strip())
+        # A long dry run outlasts the chat's wait: progress, and a refusal, are written to files too.
+        progress_file, refused_file = Path(f"{stem} progress.json"), Path(f"{stem} refused.json")
+        batch = InventoryWriter(InventoryReader(BatchReadCache(self.client)), self.writes)  # reads made once
 
-        chunks, warnings, counts = self._variants_chunks(data)
+        def progress(note: str) -> None:
+            try:
+                progress_file.write_text(json.dumps({"at": datetime.now().isoformat(timespec="seconds"),
+                                                     "doing": note}), encoding="utf-8")
+            except OSError:
+                pass
+        try:
+            result = batch._variants_dry_run(data, digest, plan_file, progress)
+        except RuleViolation as e:
+            refused_file.write_text(json.dumps({"refused": str(e), "at": datetime.now().isoformat(timespec="seconds")},
+                                               indent=1, ensure_ascii=False), encoding="utf-8")
+            raise
+        refused_file.unlink(missing_ok=True)
+        progress_file.unlink(missing_ok=True)
+        return result
+
+    def _variants_dry_run(self, data: list[dict], digest: str, plan_file: Path, progress) -> dict:
+        chunks, warnings, counts = self._variants_chunks(data, progress)
+        progress("checking the new SKUs are free")
         self._variants_skus_free([v["custom_sku"] for c in chunks for v in c["variants"]])
         plans, rows = [], {}
-        for c in chunks:
+        for n, c in enumerate(chunks, 1):
+            progress(f"checking call {n} of {len(chunks)}")
             plan = self._variants_plan(c["matrix_id"], c["variants"], c["price"], c["cost"], skus_checked=True)
             plans.append(plan)
             row = rows.setdefault(c["matrix_id"], {"matrix_id": c["matrix_id"], "new": 0, "calls": 0,
