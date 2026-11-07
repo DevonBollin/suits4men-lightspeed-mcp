@@ -902,6 +902,7 @@ Suit size is the jacket size; pant size is not tracked on the suit item. A 3-pie
 | Jacket or pants sold alone from a 2pc | Suit item −1; the leftover piece +1 in its line's separates matrix (e.g. pants into `{Brand} Dress Pants` at its waist). |
 | 3pc sold as a 2pc (vest stays) | 3pc item −1, 2pc item +1 (then sold), vest item +1. Costs per §11.2a. |
 | Vest sold alone from a 3pc | 3pc item −1, vest item +1 (then sold), 2pc item +1. Costs per §11.2a. |
+| 3pc made up in the store from a 2pc and a separately bought vest (same fabric, size and fit), rung as the 3pc item | 2pc item −1, vest item −1, 3pc item +1 (then sold). Cost = the two pieces' costs. Found by the same check: a 3pc below zero while the 2pc and vest of its Color/Size/Fit have stock (Devon, 2026-11-07; Gruppo Bravo buys mostly 2pcs and separate vests). |
 
 Requirements and limits:
 
