@@ -927,6 +927,22 @@ def intake_invoices(
 
 
 @write_tool
+def add_variants_from_file(
+    file: Annotated[str, Field(description="Full path on this computer of a .json file: a list of groups, each {matrix_id, price, cost, variants: [{color, size, fit}]} (no custom_sku: the tool picks the next free ones).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Add many new variants to matrices in one approval: add_matrix_variants for every group in a JSON
+    file, split into calls of at most 100. Combinations a matrix already has are left out (so a dry run
+    after a partial send plans only the rest); every new item gets the next free custom SKU. The dry run
+    runs add_matrix_variants' checks on every call, writes all request bodies to '{file} plan.json' beside
+    the file, and returns one row per matrix (new items, calls, SKU range, warnings) and one confirm code.
+    When sent, each call is rebuilt just before it goes and must match the dry run; progress goes to
+    '{file} result.json' and the write log. About 1 second per item."""
+    return run(lambda w: w.add_variants_from_file(file, dry_run, confirm_code), writer)
+
+
+@write_tool
 def create_vendor(
     name: Annotated[str, Field(description="The vendor's name, exactly as the vendor writes it.")],
     account_number: Annotated[str | None, Field(description="The store's account number with the vendor.")] = None,

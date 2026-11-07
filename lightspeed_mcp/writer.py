@@ -988,7 +988,14 @@ class InventoryWriter:
         dry_run: bool = True,
         confirm_code: str | None = None,
     ) -> dict:
-        def build() -> Plan:
+        return self._run("add_matrix_variants", dry_run, confirm_code,
+                         lambda: self._variants_plan(matrix_id, variants, price, cost))
+
+    def _variants_plan(self, matrix_id: int, variants: list[dict], price: float, cost: float,
+                       skus_checked: bool = False) -> Plan:
+        """add_matrix_variants' plan. skus_checked: the caller has already checked that every SKU is unused
+        (add_variants_from_file reads every SKU above the highest it knows once, instead of per call)."""
+        if True:
             if not variants:
                 raise RuleViolation("Refused: give at least one variant.")
             if len(variants) > MAX_REQUESTS_PER_CALL:
@@ -1005,7 +1012,8 @@ class InventoryWriter:
             upcs = [rules.check_upc(v["upc"]) if rules.clean(v.get("upc")) else None for v in variants]
             children = self._check_matrix_values(matrix_id, matrix, garment, [c[:3] for c in cleaned], warnings, slots)
 
-            taken = {sku: items for sku, items in self._items_with_skus([s for *_, s in cleaned]).items() if items}
+            taken = {} if skus_checked else {
+                sku: items for sku, items in self._items_with_skus([s for *_, s in cleaned]).items() if items}
             if taken:
                 raise RuleViolation("Refused: custom SKU already in use: " + "; ".join(
                     f"{sku} by {item_label(items[0])}" for sku, items in taken.items()) + ". Every item gets its own SKU.")
@@ -1034,8 +1042,6 @@ class InventoryWriter:
                        + (f"; tags {', '.join(tags)} from its other items" if tags else "")
                        + ". Stock starts at 0. The matrix itself, its price and its other items are not changed.")
             return Plan("add_matrix_variants", summary, requests, warnings)
-
-        return self._run("add_matrix_variants", dry_run, confirm_code, build)
 
     # ---- 3. update an item's SKU, cost or description ---------------------------------------
 
@@ -2441,6 +2447,202 @@ class InventoryWriter:
                 results.append(row)
                 save(False, "Still sending...")
                 self.reader.forget_cached()  # the next invoice sees what this one created
+            return save(True)
+        finally:
+            self.reader.forget_cached()
+
+    # ---- 10b. many new variants from a file ---------------------------------------------------------
+
+    def _variants_file(self, path: str) -> tuple[list[dict], str]:
+        file = Path(path)
+        if file.suffix.lower() != ".json" or not file.is_file():
+            raise RuleViolation(f"Refused: {path} is not a .json file on this computer.")
+        raw = file.read_bytes()
+        try:
+            data = json.loads(raw)
+        except ValueError as e:
+            raise RuleViolation(f"Refused: {path} is not valid JSON ({e}).") from None
+        if not isinstance(data, list) or not data or not all(isinstance(d, dict) for d in data):
+            raise RuleViolation("Refused: the file must hold a list of groups, each {matrix_id, price, cost, variants}.")
+        for n, g in enumerate(data, 1):
+            extra = sorted(set(g) - {"matrix_id", "price", "cost", "variants"})
+            if extra or g.get("matrix_id") is None or not isinstance(g.get("variants"), list) or not g["variants"]:
+                raise RuleViolation(f"Refused: group {n} needs matrix_id, price, cost and a list of variants"
+                                    + (f" (and has unknown fields {', '.join(extra)})" if extra else "") + ".")
+            for v in g["variants"]:
+                if not isinstance(v, dict) or set(v) - {"color", "size", "fit", "custom_sku", "upc", "values"}:
+                    raise RuleViolation(f"Refused: group {n} has a variant that isn't "
+                                        "{color, size, fit, custom_sku?, upc?}.")
+        return data, hashlib.sha256(raw).hexdigest()
+
+    def _variants_chunks(self, data: list[dict], sku_hint: dict | None = None) -> tuple[list[dict], list[str], dict]:
+        """The file's groups as calls of at most MAX_REQUESTS_PER_CALL new variants, without the combinations
+        each matrix already has (so a dry run after a partly sent file plans only the rest), each variant with
+        its SKU (given, or the next free one). Returns (chunks, warnings, counts)."""
+        chunks, warnings = [], []
+        counts = {"listed": 0, "already_there": 0, "new": 0}
+        seen: set[tuple] = set()
+        pending: list[tuple[dict, list[dict]]] = []
+        for n, g in enumerate(data, 1):
+            mid = int(g["matrix_id"])
+            matrix, _, _, slots = self._target_matrix(mid)
+            children, _ = self.client.get_all("Item.json", {"itemMatrixID": str(mid), "archived": "true",
+                                                            "load_relations": relations("ItemAttributes")})
+            have = {tuple(v.lower() for v in intake.attribute_values(c)) for c in children}
+            keep = []
+            for v in g["variants"]:
+                counts["listed"] += 1
+                values, missing, unexpected = intake.resolve_values(v, slots)
+                if missing or unexpected:
+                    raise RuleViolation(f"Refused: group {n} (matrix {mid}) has a variant without "
+                                        f"{', '.join(missing or unexpected)}.")
+                key = tuple(x.lower() for x in values)
+                if (mid, key) in seen:
+                    raise RuleViolation(f"Refused: matrix {mid} {' / '.join(values)} is listed twice in the file.")
+                seen.add((mid, key))
+                if key in have:
+                    counts["already_there"] += 1
+                    continue
+                keep.append(v)
+            if keep:
+                pending.append((g, keep))
+        given = [rules.clean(v.get("custom_sku")) for _, vs in pending for v in vs if rules.clean(v.get("custom_sku"))]
+        if given:
+            raise RuleViolation("Refused: leave custom_sku out of the file; the tool picks the next free SKUs "
+                                "(so they can be checked in one read).")
+        skus = self._sku_allocator_targeted([])
+        for g, keep in pending:
+            for start in range(0, len(keep), MAX_REQUESTS_PER_CALL):
+                part = [{**v, "custom_sku": skus.take(None)} for v in keep[start:start + MAX_REQUESTS_PER_CALL]]
+                chunks.append({"matrix_id": int(g["matrix_id"]), "price": g["price"], "cost": g["cost"],
+                               "variants": part})
+                counts["new"] += len(part)
+        return chunks, warnings, counts
+
+    def _variants_skus_free(self, skus: list[str]) -> None:
+        """Every SKU above the lowest one given, read once: refuse any of ours already on an item."""
+        if not skus:
+            return
+        low = f"{int(min(skus)) - 1:06d}"
+        rows, _ = self.client.get_all("Item.json", {"customSku": f">,{low}", "archived": "true"})
+        wanted = set(skus)
+        taken = [r for r in rows if fmt.text(r.get("customSku")) in wanted]
+        if taken:
+            raise RuleViolation("Refused: custom SKU already in use: " + "; ".join(
+                f"{fmt.text(r.get('customSku'))} by {item_label(r)}" for r in taken[:5]) + ". Run the dry run again.")
+
+    @staticmethod
+    def _variants_code(digest: str, codes: list[str]) -> str:
+        canonical = json.dumps(["add_variants_from_file", digest, codes], separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
+
+    def add_variants_from_file(self, path: str, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """add_matrix_variants for a whole file of groups, in one approval. The dry run leaves out
+        combinations a matrix already has, gives every new variant the next free SKU, builds each call's plan
+        (the same checks as add_matrix_variants), writes them to '{file} plan.json' and returns a summary per
+        matrix and one confirm code. The send reads the plan file, rebuilds each call just before it goes
+        (it must do exactly what the dry run showed), sends it and records progress in '{file} result.json';
+        it stops at the first difference or failure. A dry run after a partial send plans only the rest."""
+        if not dry_run:
+            self.writes.switch.require_on()
+            if not (confirm_code or "").strip():
+                raise WriteRefused("Refused: add_variants_from_file with dry_run=false needs the confirm_code from a "
+                                   "dry run of this file, after the user has approved it. Nothing was sent.")
+        data, digest = self._variants_file(path)
+        stem = Path(path).with_suffix("")
+        plan_file, result_file = Path(f"{stem} plan.json"), Path(f"{stem} result.json")
+        if not dry_run:
+            return self._variants_send(plan_file, result_file, digest, confirm_code.strip())
+
+        chunks, warnings, counts = self._variants_chunks(data)
+        self._variants_skus_free([v["custom_sku"] for c in chunks for v in c["variants"]])
+        plans, rows = [], {}
+        for c in chunks:
+            plan = self._variants_plan(c["matrix_id"], c["variants"], c["price"], c["cost"], skus_checked=True)
+            plans.append(plan)
+            row = rows.setdefault(c["matrix_id"], {"matrix_id": c["matrix_id"], "new": 0, "calls": 0,
+                                                   "skus": [], "warnings": []})
+            row["new"] += len(c["variants"])
+            row["calls"] += 1
+            row["skus"] += [v["custom_sku"] for v in c["variants"]]
+            for w in plan.warnings:
+                if w not in row["warnings"]:
+                    row["warnings"].append(w)
+        codes = [p.confirm_code() for p in plans]
+        code = self._variants_code(digest, codes)
+        matrices = []
+        for row in rows.values():
+            skus = row.pop("skus")
+            row["skus"] = f"{skus[0]}-{skus[-1]}" if skus else None
+            matrices.append(fmt.prune(row))
+        writes_on = self.writes.switch.is_on()
+        result = fmt.prune({
+            "dry_run": True, "nothing_sent": "This was a dry run. Nothing was sent to Lightspeed.",
+            "summary": (f"Create {counts['new']} new item(s) in {len(rows)} matrix(es), in {len(chunks)} call(s) of at "
+                        f"most {MAX_REQUESTS_PER_CALL}. {counts['already_there']} of the {counts['listed']} listed "
+                        "combinations already exist and are left out. Stock starts at 0; existing items and the "
+                        "matrices are not changed."),
+            "matrices": matrices, "warnings": warnings, "plan_file": str(plan_file), "confirm_code": code,
+            "writes_enabled": writes_on,
+            "how_to_apply": ("Show the user the summary and the per-matrix rows and warnings. Only if the user approves, "
+                             f"call add_variants_from_file again with dry_run=false and confirm_code=\"{code}\". The "
+                             "send can take a long time (about 1 s per item); follow it in the result file."),
+        })
+        plan_file.write_text(json.dumps({
+            "confirm_code": code, "file_sha256": digest, "chunks": chunks, "codes": codes, "result": result,
+            "requests": [[{"does": r.label, "body": r.body} for r in p.requests] for p in plans]},
+            indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+        return result
+
+    def _variants_send(self, plan_file: Path, result_file: Path, digest: str, code: str) -> dict:
+        def refuse(why: str):
+            raise WriteRefused(f"Refused: {why} Nothing was sent. Run the dry run again and show the user the new "
+                               "summary.")
+        try:
+            saved = json.loads(plan_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            refuse(f"there is no readable dry-run plan file ({plan_file.name}).")
+        if saved.get("confirm_code") != code:
+            refuse(f"confirm_code '{code}' is not the one in the plan file ('{saved.get('confirm_code')}').")
+        if saved.get("file_sha256") != digest:
+            refuse("the variants file changed since the dry run.")
+        chunks, codes = saved.get("chunks") or [], saved.get("codes") or []
+        if self._variants_code(digest, codes) != code or len(chunks) != len(codes):
+            refuse("the plan file doesn't match its confirm code.")
+        results: list[dict] = []
+
+        def save(finished: bool, note: str | None = None) -> dict:
+            out = fmt.prune({"dry_run": False, "finished": finished, "confirm_code": code, "calls": results,
+                             "created": sum(r.get("created", 0) for r in results), "note": note,
+                             "result_file": str(result_file), "write_log": str(self.writes.write_log.path)})
+            result_file.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+            return out
+
+        try:
+            for n, (c, expected) in enumerate(zip(chunks, codes), 1):
+                row = {"n": n, "matrix_id": c["matrix_id"], "variants": len(c["variants"])}
+                try:
+                    self._variants_skus_free([v["custom_sku"] for v in c["variants"]])
+                    plan = self._variants_plan(c["matrix_id"], c["variants"], c["price"], c["cost"], skus_checked=True)
+                except Exception as error:  # noqa: BLE001 - recorded, then the send stops
+                    results.append({**row, "stopped": f"its plan could not be rebuilt; not sent: {error}"})
+                    return save(False, "Stopped before this call; calls above it were sent.")
+                if plan.confirm_code() != expected:
+                    results.append({**row, "stopped": "it changed since the dry run; not sent"})
+                    return save(False, "Stopped before this call; calls above it were sent.")
+                for r in plan.requests:
+                    self.writes.check("add_matrix_variants", r.method, NEW_REF.sub("0", r.path), r.body)
+                try:
+                    out = self._send_plan(plan, expected)
+                except Exception as error:  # noqa: BLE001
+                    results.append({**row, "failed": str(error)})
+                    return save(False, "Stopped at an error in this call; check the write log.")
+                row["created"] = len(out.get("done") or [])
+                if not out.get("finished"):
+                    results.append({**row, "failed": out.get("failed")})
+                    return save(False, "Stopped at the first failure; a dry run now plans only what is left.")
+                results.append(row)
+                save(False, "Still sending...")
             return save(True)
         finally:
             self.reader.forget_cached()

@@ -215,6 +215,8 @@ ORDER_LINE_INTAKE = Route("PUT", re.compile(r"OrderLine/\d+\.json"),
 WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "create_matrix": (NEW_MATRIX,),
     "add_matrix_variants": (NEW_MATRIX_ITEM,),
+    # Many new variants from a file, one approval: each call is sent (and logged) as add_matrix_variants.
+    "add_variants_from_file": (NEW_MATRIX_ITEM,),
     "update_item_fields": (ITEM_SKU_COST_DESCRIPTION,),
     "add_po_lines": (NEW_ORDER_LINE,),
     "receive_po_lines": (ORDER_LINE_RECEIVED,),

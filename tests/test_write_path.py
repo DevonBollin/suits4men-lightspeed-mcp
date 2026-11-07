@@ -75,7 +75,7 @@ def test_request_hook_refuses_even_an_allowed_request_with_switch_off(make_write
 
 def test_exactly_these_write_tools():
     assert set(WRITE_ROUTES) == {
-        "create_matrix", "add_matrix_variants", "update_item_fields", "add_po_lines", "receive_po_lines",
+        "create_matrix", "add_matrix_variants", "add_variants_from_file", "update_item_fields", "add_po_lines", "receive_po_lines",
         "move_items_into_matrix", "rename_matrix_items", "assign_custom_skus", "archive_item", "create_items", "create_purchase_order",
         "remove_po_lines", "update_purchase_order", "update_po_lines", "set_vendor_numbers", "intake_invoice", "intake_invoices",
         "update_matrix", "create_vendor", "create_brand", "update_item_prices", "set_reorder_levels",
