@@ -1817,19 +1817,28 @@ class InventoryWriter:
                 number = self._check_vendor_number(vendor_id, number, item,
                                                    warnings=None if number.lower() in noted else warnings)
                 noted.add(number.lower())
-                if any(str(v.get("vendorID")) == str(vendor_id) for v in intake.vendor_numbers(item)):
-                    raise RuleViolation(f"Refused: {item_label(item)} already has vendor number {number}.")
+                mfr = self._manufacturer_sku(item, number)
+                # A different number for this vendor was refused above, so a match here is the same number:
+                # only the Manufacturer SKU (standing rule) is filled in, if it differs.
+                has_number = any(str(v.get("vendorID")) == str(vendor_id) for v in intake.vendor_numbers(item))
+                if has_number and not mfr:
+                    raise RuleViolation(f"Refused: {item_label(item)} already has vendor number and Manufacturer SKU "
+                                        f"{number}; nothing to change.")
                 old_mfr = fmt.text(item.get("manufacturerSku"))
                 if old_mfr and old_mfr != number:
                     warnings.append(f"{item_label(item)}: Manufacturer SKU {old_mfr} is replaced by {number}.")
-                requests.append(PlannedRequest(f"{item_label(item)}: vendor number and Manufacturer SKU {number}", "PUT",
-                                               f"Item/{item_id}.json",
-                                               {"ItemVendorNums": self._vendor_numbers_body(item, vendor_id, number),
-                                                **self._manufacturer_sku(item, number)}))
+                if has_number:
+                    requests.append(PlannedRequest(f"{item_label(item)}: Manufacturer SKU {number} (vendor number "
+                                                   "already saved)", "PUT", f"Item/{item_id}.json", mfr))
+                else:
+                    requests.append(PlannedRequest(f"{item_label(item)}: vendor number and Manufacturer SKU {number}",
+                                                   "PUT", f"Item/{item_id}.json",
+                                                   {"ItemVendorNums": self._vendor_numbers_body(item, vendor_id, number),
+                                                    **mfr}))
             summary = (f"Save {fmt.text(vendor.get('name'))}'s own item number on {len(requests)} item(s) (Lightspeed's "
                        "Vendor ID field), so their invoices match these items, and the same code as Manufacturer SKU. Any "
-                       "vendor numbers the items already have are sent back unchanged. Nothing else on the items "
-                       "changes.")
+                       "vendor numbers the items already have are sent back unchanged; an item that already has this "
+                       "number only gets its Manufacturer SKU. Nothing else on the items changes.")
             return Plan("set_vendor_numbers", summary, requests, warnings)
 
         return self._run("set_vendor_numbers", dry_run, confirm_code, build)

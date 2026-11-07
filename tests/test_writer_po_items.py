@@ -248,6 +248,21 @@ def test_one_style_code_on_many_items(writer, numbered):
     assert "item 1346" in note and "matched by matrix" in note
 
 
+def test_same_number_already_saved_fills_only_manufacturer_sku(writer, numbered):
+    """An item that has the vendor's number but no Manufacturer SKU gets the SKU alone."""
+    result = writer.set_vendor_numbers(1, [{"item_id": 1346, "vendor_number": "CV-40RC"}])
+    [req] = result["requests"]
+    assert req["body"] == {"manufacturerSku": "CV-40RC"}
+    assert "already saved" in req["does"]
+
+
+def test_same_number_and_manufacturer_sku_is_refused(writer, numbered):
+    by_id = {i["itemID"]: i for i in numbered.data["Item"]}
+    by_id["1346"]["manufacturerSku"] = "CV-40RC"
+    with pytest.raises(RuleViolation, match="nothing to change"):
+        writer.set_vendor_numbers(1, [{"item_id": 1346, "vendor_number": "CV-40RC"}])
+
+
 @pytest.mark.parametrize("items, message", [
     ([{"item_id": 1346, "vendor_number": "CV-NEW"}], "already has vendor number 'CV-40RC'"),  # one per vendor
     ([{"item_id": 1644, "vendor_number": " "}], "blank"),

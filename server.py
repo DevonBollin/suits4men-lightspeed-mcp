@@ -851,7 +851,8 @@ def set_vendor_numbers(
     item), so that vendor's invoices match them. The same number may go on many items: vendors print
     one code for a style and color (e.g. Renoir '201-19') across every size and fit, and across the
     suit, vest and pants of one fabric; invoices are then matched by matrix and color/size/fit. Warns
-    when a number is already on other items. Existing vendor numbers are kept."""
+    when a number is already on other items. Existing vendor numbers are kept. The same code also goes in
+    Manufacturer SKU; an item that already has this number only gets its Manufacturer SKU filled in."""
     return run(lambda w: w.set_vendor_numbers(vendor_id, [i.model_dump() for i in items], dry_run, confirm_code),
                writer)
 
