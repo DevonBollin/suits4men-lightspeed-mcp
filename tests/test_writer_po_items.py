@@ -898,9 +898,36 @@ def test_intake_batch_send_rereads_after_each_invoice(writer, reads, fake_api, w
     code = writer.intake_invoices(path, 1, 2)["confirm_code"]
     reads.calls.clear()
     assert writer.intake_invoices(path, 1, 2, dry_run=False, confirm_code=code)["finished"] is True
-    every_item = '["ItemVendorNums", "ItemAttributes", "ItemShops"]'  # the matcher's read of every item
-    item_loads = [c for c in reads.calls if c[0] == "Item.json" and (c[1] or {}).get("load_relations") == every_item]
-    assert len(item_loads) == 2  # one fresh read per invoice; no re-check of the whole batch first
+    relations_ = '["ItemVendorNums", "ItemAttributes", "ItemShops"]'  # the matcher's reads
+    item_loads = [c for c in reads.calls if c[0] == "Item.json" and (c[1] or {}).get("load_relations") == relations_]
+    # Each invoice is planned afresh, but only what its lines name is read: never every item.
+    assert item_loads and all(set(c[1]) - {"archived", "load_relations"} for c in item_loads)
+    # The SKUs: one read of every item for the invoice with a new standalone item (its description is checked
+    # against every item's); none for the second, which creates nothing.
+    assert len([c for c in reads.calls if c[0] == "Item.json" and set(c[1] or {}) <= {"archived", "limit"}]) == 1
+
+
+def test_new_variants_pick_skus_without_reading_every_item(writer, reads):
+    """After one full read the highest SKU is kept (state/sku_highest.txt); later plans read only SKUs above it."""
+    variant = {**SECOND, "invoice_number": "INV-7003"}
+    first = writer.intake_invoice(**variant)
+    reads.calls.clear()
+    reads.data["Item"].append({**reads.data["Item"][0], "itemID": "2999", "customSku": "019999", "itemMatrixID": "0"})
+    second = writer.intake_invoice(**variant)
+    assert not [c for c in reads.calls if c[0] == "Item.json" and set(c[1] or {}) <= {"archived", "limit"}]
+    assert [c for c in reads.calls if c[0] == "Item.json" and str(c[1].get("customSku", "")).startswith(">,")]
+    picked = lambda r: [q["body"]["customSku"] for q in r["requests"] if q["path"].endswith("/Item.json")]
+    assert picked(second) == ["020000"] and picked(first) != picked(second)
+
+
+def test_intake_batch_dry_run_reads_every_item_once(writer, reads, tmp_path):
+    """The dry run shares one read of every item across its invoices (the batch's read cache)."""
+    path = _invoice_file(tmp_path, [INVOICE, SECOND])
+    reads.calls.clear()
+    writer.intake_invoices(path, 1, 2)
+    relations_ = '["ItemVendorNums", "ItemAttributes", "ItemShops"]'
+    full = [c for c in reads.calls if c[0] == "Item.json" and c[1] == {"archived": "true", "load_relations": relations_}]
+    assert len(full) == 1
 
 
 # ---- replace: correcting a document already entered on its PO ------------------------------------------------

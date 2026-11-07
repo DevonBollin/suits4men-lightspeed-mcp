@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import format as fmt
-from .reader import InventoryReader, relations
+from .reader import InventoryReader, batches, id_filter, relations
 from .rules import clean
 
 
@@ -92,15 +92,66 @@ def item_summary(item: dict) -> dict:
 
 
 class InvoiceMatcher:
-    """Loads every item once (with vendor numbers and attributes) and matches lines against them."""
+    """Matches lines against the store's items (archived ones too, so an archived match is reported).
 
-    def __init__(self, reader: InventoryReader):
+    Targeted (the default): only what the lines name is read, a few requests per invoice. The items by
+    item_id in one query, each matrix's children, each vendor number's holders, each UPC's holders. Every
+    item is read only for the candidates of an unresolved line.
+    full=True: every item is read once up front (with vendor numbers and attributes). For a batch dry run,
+    whose one read is shared by all its invoices through the batch's read cache.
+
+    Lightspeed's vendor-number filter (ItemVendorNums.value) only applies when the request also loads
+    ItemVendorNums; without it, every item is returned. It is case-insensitive.
+    """
+
+    RELATIONS = relations("ItemVendorNums", "ItemAttributes", "ItemShops")
+
+    def __init__(self, reader: InventoryReader, full: bool = False):
         self.reader = reader
-        items, _ = reader.client.get_all("Item.json", {
-            "archived": "true", "load_relations": relations("ItemVendorNums", "ItemAttributes", "ItemShops")})
-        self.items = items
-        self.by_id = {str(i.get("itemID")): i for i in items}
+        self._known: dict[str, dict] = {}  # itemID -> item, everything read so far
+        self._all: list[dict] | None = None  # every item, once read
+        self._children: dict[str, list[dict]] = {}
+        self._by_number: dict[str, list[dict]] = {}
+        self._by_upc: dict[str, list[dict]] = {}
         self._matrices: dict[str, dict | None] = {}
+        if full:
+            self._load_all()
+
+    # ---- reads ----------------------------------------------------------------------------------
+
+    def _query(self, params: dict) -> list[dict]:
+        rows, _ = self.reader.client.get_all("Item.json", {**params, "archived": "true",
+                                                           "load_relations": self.RELATIONS})
+        for r in rows:
+            self._known[str(r.get("itemID"))] = r
+        return rows
+
+    def _load_all(self) -> list[dict]:
+        if self._all is None:
+            self._all = self._query({})
+        return self._all
+
+    @property
+    def full(self) -> bool:
+        return self._all is not None
+
+    @property
+    def items(self) -> list[dict]:
+        """Every item when all were read; otherwise only the ones read so far."""
+        return self._all if self._all is not None else list(self._known.values())
+
+    def _prefetch_ids(self, ids: list[str]) -> None:
+        wanted = sorted({i for i in ids if i not in self._known}, key=int)
+        if self.full or not wanted:
+            return
+        for batch in batches(wanted):
+            self._query({"itemID": id_filter(batch)})
+
+    def item(self, item_id) -> dict | None:
+        key = str(int(item_id))
+        if key not in self._known and not self.full:
+            self._prefetch_ids([key])
+        return self._known.get(key)
 
     def matrix(self, matrix_id) -> dict | None:
         key = str(int(matrix_id))
@@ -109,7 +160,12 @@ class InvoiceMatcher:
         return self._matrices[key]
 
     def children(self, matrix_id) -> list[dict]:
-        return [i for i in self.items if str(i.get("itemMatrixID")) == str(int(matrix_id))]
+        key = str(int(matrix_id))
+        if self.full:
+            return [i for i in self._all if str(i.get("itemMatrixID")) == key]
+        if key not in self._children:
+            self._children[key] = self._query({"itemMatrixID": key})
+        return self._children[key]
 
     def slots(self, attribute_set_id) -> dict[int, str]:
         """A set's attribute names by slot, e.g. {1: "Color", 2: "Size", 3: "Fit"}."""
@@ -117,9 +173,24 @@ class InvoiceMatcher:
 
     def with_vendor_number(self, vendor_id, number: str) -> list[dict]:
         number = number.lower()
-        return [i for i in self.items if not fmt.flag(i.get("archived")) and any(
+        if self.full:
+            pool = self._all
+        else:
+            if number not in self._by_number:
+                self._by_number[number] = self._query({"ItemVendorNums.value": number})
+            pool = self._by_number[number]
+        return [i for i in pool if not fmt.flag(i.get("archived")) and any(
             str(v.get("vendorID")) == str(vendor_id) and (fmt.text(v.get("value")) or "").lower() == number
             for v in vendor_numbers(i))]
+
+    def with_upc(self, upc: str) -> list[dict]:
+        if self.full:
+            pool = self._all
+        else:
+            if upc not in self._by_upc:
+                self._by_upc[upc] = self._query({"upc": upc})
+            pool = self._by_upc[upc]
+        return [i for i in pool if fmt.text(i.get("upc")) == upc]
 
     def candidates(self, text: str, limit: int = 5) -> list[dict]:
         """Active items whose description shares the most words with `text`."""
@@ -127,7 +198,7 @@ class InvoiceMatcher:
         if not words:
             return []
         scored = []
-        for i in self.items:
+        for i in self._load_all():
             if fmt.flag(i.get("archived")):
                 continue
             desc_words = set(re.findall(r"[a-z0-9.]+", (fmt.text(i.get("description")) or "").lower()))
@@ -138,6 +209,7 @@ class InvoiceMatcher:
         return [item_summary(i) for _, i in scored[:limit]]
 
     def match(self, vendor_id, lines: list[dict]) -> list[LineMatch]:
+        self._prefetch_ids([str(int(line["item_id"])) for line in lines if line.get("item_id") is not None])
         return [self._match_one(vendor_id, n, line) for n, line in enumerate(lines, 1)]
 
     def _match_one(self, vendor_id, number: int, line: dict) -> LineMatch:
@@ -154,7 +226,7 @@ class InvoiceMatcher:
             return LineMatch(number, line, "existing", item=item, vendor_number_known=known)
 
         if line.get("item_id") is not None:
-            item = self.by_id.get(str(int(line["item_id"])))
+            item = self.item(line["item_id"])
             if item is None:
                 return LineMatch(number, line, "unresolved", reason=f"Item {line['item_id']} was not found.")
             return found(item)
@@ -162,7 +234,7 @@ class InvoiceMatcher:
         # A barcode belongs to one item (set_upcs and the create tools refuse a second), so it decides.
         upc = clean(line.get("upc")).replace(" ", "").replace("-", "")
         if upc:
-            holders = [i for i in self.items if fmt.text(i.get("upc")) == upc]
+            holders = self.with_upc(upc)
             if len(holders) == 1:
                 return found(holders[0])
             if holders:

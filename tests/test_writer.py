@@ -116,6 +116,9 @@ def ids_in(value: str) -> set[str]:
     return set(re.findall(r"\d+", value))
 
 
+from lightspeed_mcp.client import as_list  # noqa: E402
+
+
 class CannedReads:
     """Stands in for the GET-only read client. It has get and get_all, nothing that could write."""
 
@@ -147,6 +150,14 @@ class CannedReads:
                 "Manufacturer": MANUFACTURERS, "InventoryCountItem": [], **self.data}[name]
         if params.get("archived") != "true":
             rows = [r for r in rows if r.get("archived") != "true"]
+        if str(params.get("customSku", "")).startswith(">,"):  # text comparison, like Lightspeed's
+            bound = params["customSku"][2:]
+            params = {k: v for k, v in params.items() if k != "customSku"}  # the recorded call keeps it
+            rows = [r for r in rows if (r.get("customSku") or "") > bound]
+        if "ItemVendorNums.value" in params and "ItemVendorNums" in str(params.get("load_relations")):
+            wanted = params["ItemVendorNums.value"].lower()  # case-insensitive, like Lightspeed's
+            rows = [r for r in rows if any((v.get("value") or "").lower() == wanted for v in
+                                           as_list((r.get("ItemVendorNums") or {}).get("ItemVendorNum")))]
         for field in ("itemMatrixID", "customSku", "orderID", "defaultVendorID", "manufacturerID", "categoryID",
                       "complete", "inventoryCountID", "upc"):
             if field in params:

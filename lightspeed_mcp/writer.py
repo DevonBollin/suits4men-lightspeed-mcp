@@ -253,12 +253,25 @@ class SkuAllocator:
 
     def __init__(self, all_items: list[dict], given: list[str | None]):
         self.items_by_id = {str(i.get("itemID")): i for i in all_items}
-        self.holders: dict[str, dict] = {}
+        holders: dict[str, dict] = {}
         for i in all_items:
             if fmt.text(i.get("customSku")):
-                self.holders.setdefault(fmt.text(i.get("customSku")), i)
-        six_digit = sorted(s for s in self.holders if rules.CUSTOM_SKU_PATTERN.match(s))
-        self.highest = six_digit[-1] if six_digit else None
+                holders.setdefault(fmt.text(i.get("customSku")), i)
+        six_digit = sorted(s for s in holders if rules.CUSTOM_SKU_PATTERN.match(s))
+        self._setup(holders, six_digit[-1] if six_digit else None, given)
+
+    @classmethod
+    def from_highest(cls, highest: str | None, holders: dict[str, dict], given: list[str | None]) -> "SkuAllocator":
+        """Without reading every item: the highest 6-digit SKU in use, and the holders of the given SKUs.
+        items_by_id is empty, so it can't check descriptions (new standalone items need the full one)."""
+        self = cls.__new__(cls)
+        self.items_by_id = {}
+        self._setup(dict(holders), highest, given)
+        return self
+
+    def _setup(self, holders: dict[str, dict], highest: str | None, given: list[str | None]) -> None:
+        self.holders = holders
+        self.highest = highest
         self.next_free = int(self.highest) + 1 if self.highest else 1
         self.picked = 0
         # The SKUs given in the request are checked and set aside first, so none is picked for another item.
@@ -330,6 +343,9 @@ class InventoryWriter:
         self.reader = reader
         self.client = reader.client  # the GET-only read client, for lookups
         self.writes = writes
+        # Batch dry run only: read every item once (shared by the batch's invoices through its read cache)
+        # instead of a few targeted reads per invoice.
+        self._full_reads = False
 
     # ---- shared steps ---------------------------------------------------------------------
 
@@ -568,7 +584,47 @@ class InventoryWriter:
     def _sku_allocator(self, given: list[str | None]) -> SkuAllocator:
         """One pass over every item (archived too): who holds which SKU, and the highest in use."""
         everything, _ = self.client.get_all("Item.json", {"archived": "true"})
-        return SkuAllocator(everything, given)
+        allocator = SkuAllocator(everything, given)
+        self._save_sku_hint(allocator.highest)
+        return allocator
+
+    def _sku_hint_path(self) -> Path | None:
+        log = getattr(getattr(self.writes, "write_log", None), "path", None)
+        return Path(log).parent / "sku_highest.txt" if log else None
+
+    def _sku_hint(self) -> str | None:
+        path = self._sku_hint_path()
+        try:
+            value = path.read_text(encoding="utf-8").strip() if path else ""
+        except OSError:
+            return None
+        return value if rules.CUSTOM_SKU_PATTERN.match(value) else None
+
+    def _save_sku_hint(self, highest: str | None) -> None:
+        path = self._sku_hint_path()
+        if path and highest and rules.CUSTOM_SKU_PATTERN.match(highest):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(highest, encoding="utf-8")
+            except OSError:
+                pass  # only a shortcut; the next allocator reads every item instead
+
+    def _sku_allocator_targeted(self, given: list[str | None]) -> SkuAllocator:
+        """The same answer as _sku_allocator in a few requests. The SKU last seen as the highest is kept in
+        state/sku_highest.txt; every SKU above it is read (customSku can't be sorted on, but '>' compares it as
+        text, which orders 6-digit numbers correctly), so SKUs given out since are found. Without the hint,
+        every item is read once."""
+        hint = self._sku_hint()
+        if hint is None:
+            return self._sku_allocator(given)
+        above, _ = self.client.get_all("Item.json", {"customSku": f">,{hint}", "archived": "true"})
+        six_digit = [s for s in (fmt.text(r.get("customSku")) for r in above) if s and rules.CUSTOM_SKU_PATTERN.match(s)]
+        highest = max([hint, *six_digit])
+        given_skus = [rules.clean(g) for g in given if rules.clean(g)]
+        holders = {sku: items[0] for sku, items in self._items_with_skus(given_skus).items() if items} \
+            if given_skus else {}
+        self._save_sku_hint(highest)
+        return SkuAllocator.from_highest(highest, holders, given)
 
     def _items_by_id(self, item_ids: list[str]) -> dict[str, dict]:
         items: dict[str, dict] = {}
@@ -1842,7 +1898,7 @@ class InventoryWriter:
                                                    {"name": brand}, creates=label))
                     brand_refs[rules.name_key(brand)] = new_ref(label)
 
-            matcher = intake.InvoiceMatcher(self.reader)
+            matcher = intake.InvoiceMatcher(self.reader, full=self._full_reads)
             matches = matcher.match(vendor_ref, lines)
             unresolved = [m for m in matches if m.status == "unresolved"]
             if unresolved:
@@ -1891,8 +1947,14 @@ class InventoryWriter:
 
             # 3. New items: variants (checked per matrix, like add_matrix_variants) and standalone items.
             new_matches = [m for m in matches if m.status != "existing"]
-            skus = self._sku_allocator([m.line.get("custom_sku") or (m.line.get("new_item") or {}).get("custom_sku")
-                                        for m in new_matches])
+            given_skus = [m.line.get("custom_sku") or (m.line.get("new_item") or {}).get("custom_sku")
+                          for m in new_matches]
+            if not new_matches:  # nothing is created, so no SKU is picked or checked
+                skus = SkuAllocator([], [])
+            elif self._full_reads or any(m.status == "new_item" for m in matches):  # descriptions are checked too
+                skus = self._sku_allocator(given_skus)
+            else:
+                skus = self._sku_allocator_targeted(given_skus)
             matrix_info: dict[str, tuple[dict, str, list[str]]] = {}  # matrix, description, tags new items take
             for mid in dict.fromkeys(str(m.matrix.get("itemMatrixID")) for m in matches if m.status == "new_variant"):
                 matrix, matrix_desc, garment, slots = self._target_matrix(mid)
@@ -1992,7 +2054,7 @@ class InventoryWriter:
                 item_refs[m.number] = new_ref(name)
             new_upcs = [r.body["upc"] for r in requests if r.path == "Item.json" and r.body.get("upc")]
             if new_upcs:
-                self._check_upcs_free([(None, u) for u in new_upcs], matcher.items)
+                self._check_upcs_free([(None, u) for u in new_upcs], matcher.items if matcher.full else None)
 
             # 4. The PO lines: what arrived, at the invoice's unit cost.
             units, total = 0, 0.0
@@ -2251,6 +2313,7 @@ class InventoryWriter:
         plan_file, result_file = Path(f"{stem} plan {first}-{last}.json"), Path(f"{stem} result {first}-{last}.json")
         cache = BatchReadCache(self.client)
         batch = InventoryWriter(InventoryReader(cache), self.writes)  # its own reads; the shared writer is untouched
+        batch._full_reads = bool(dry_run)  # the send plans each invoice afresh with targeted reads
         if not dry_run:
             # The dry run's plan file holds what each invoice was checked to do. The code is rebuilt from it, so
             # an edited plan file, an edited invoice file or a different range doesn't match the approval.

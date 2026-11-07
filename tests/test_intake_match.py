@@ -104,3 +104,27 @@ def test_report_counts(reads):
                                 {"description": "mystery", "quantity": 1, "unit_cost": 1}))
     assert report["counts"] == {"existing": 1, "unresolved": 1}
     assert report["matches"][0]["item"]["item_id"] == 1345
+
+
+def _full_reads(reads):
+    return [c for c in reads.calls if c[0] == "Item.json" and set(c[1]) <= {"archived", "load_relations", "limit"}]
+
+
+def test_matching_reads_only_what_the_lines_name(reads):
+    """Item IDs in one query, the line's matrix, the vendor number's holders: never every item."""
+    matches = match(reads, {"item_id": 1345, "quantity": 1, "unit_cost": 63.5},
+                    {"item_id": 1186, "quantity": 1, "unit_cost": 60},
+                    {"vendor_number": "CV-100", "color": "Black", "size": "40R", "fit": "Classic", "quantity": 1,
+                     "unit_cost": 63.5},
+                    {"matrix_id": 8, "color": "Navy", "size": "42R", "fit": "Slim", "quantity": 1, "unit_cost": 63})
+    assert [m.status for m in matches] == ["existing", "existing", "existing", "new_variant"]
+    assert not _full_reads(reads)
+    by_id = [c for c in reads.calls if c[0] == "Item.json" and "itemID" in c[1]]
+    assert len(by_id) == 1 and by_id[0][1]["itemID"] == "IN,[1186,1345]"
+    by_number = [c for c in reads.calls if "ItemVendorNums.value" in c[1]]
+    assert by_number and all("ItemVendorNums" in c[1]["load_relations"] for c in by_number)  # else unfiltered
+
+
+def test_every_item_is_read_only_for_candidates(reads):
+    [m] = match(reads, {"description": "Caravelli Suit", "quantity": 1, "unit_cost": 60})
+    assert m.status == "unresolved" and m.candidates and len(_full_reads(reads)) == 1
