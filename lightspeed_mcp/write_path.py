@@ -128,6 +128,8 @@ ITEM_INTO_MATRIX = Route("PUT", re.compile(r"Item/\d+\.json"),
                          frozenset({"itemMatrixID", "ItemAttributes", "description", "categoryID", "manufacturerID",
                                     "defaultVendorID"}))
 ITEM_SKU = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"customSku"}))
+# Default cost (standing rule: follows the latest invoice), with the default vendor's vendor-number cost.
+ITEM_COST = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"defaultCost", "ItemVendorNums"}))
 # A matrix item's name rebuilt from its matrix description and attribute values (rename_matrix_items).
 ITEM_DESCRIPTION = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"description"}))
 # An item's default vendor, brand and category, for items outside a matrix (a matrix sets these for
@@ -241,6 +243,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "create_vendor": (NEW_VENDOR,),
     "create_brand": (NEW_BRAND,),
     "update_item_prices": (ITEM_PRICES,),
+    "update_item_costs": (ITEM_COST,),
     "set_reorder_levels": (ITEM_SHOP_REORDER,),
     "archive_purchase_order": (ARCHIVE_ORDER,),
     "correct_vendor_numbers": (ITEM_VENDOR_NUMBERS,),

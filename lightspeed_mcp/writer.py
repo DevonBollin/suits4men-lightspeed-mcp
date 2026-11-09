@@ -2955,6 +2955,63 @@ class InventoryWriter:
 
         return self._run("update_item_prices", dry_run, confirm_code, build)
 
+    def update_item_costs(self, items: list[dict], dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Many items' default costs in one approval (standing rule: default cost follows the latest invoice).
+        The cost on the item's vendor number for its default vendor follows too, so purchase orders use it;
+        the item's other vendor numbers are sent back unchanged."""
+
+        def build() -> Plan:
+            if not items:
+                raise RuleViolation("Refused: give at least one item.")
+            if len(items) > MAX_REQUESTS_PER_CALL:
+                raise RuleViolation(f"Refused: {len(items)} items; the limit is {MAX_REQUESTS_PER_CALL} per call.")
+            ids = [str(int(entry.get("item_id"))) for entry in items]
+            if len(set(ids)) != len(ids):
+                raise RuleViolation("Refused: the same item is listed twice.")
+            found = self._items_by_id(ids)
+            requests, warnings = [], []
+            for entry, item_id in zip(items, ids):
+                item = found.get(item_id)
+                if item is None:
+                    raise RuleViolation(f"Refused: item {item_id} was not found.")
+                if fmt.flag(item.get("archived")):
+                    raise RuleViolation(f"Refused: {item_label(item)} is archived.")
+                cost = money(entry.get("cost"), "cost")
+                body: dict = {}
+                changes: list[str] = []
+                old = fmt.number(item.get("defaultCost"))
+                if old is None or abs(old - float(cost)) > 0.001:
+                    body["defaultCost"] = cost
+                    changes.append(f"default cost {old if old is not None else '(none)'} -> {cost}")
+                vendor_id = fmt.ref_id(item.get("defaultVendorID"))
+                nums = intake.vendor_numbers(item)
+                kept, vendor_changed = [], False
+                for v in nums:
+                    record = {k: v.get(k) for k in ("itemVendorNumID", "vendorID", "value", "cost") if v.get(k) not in (None, "")}
+                    if vendor_id and str(v.get("vendorID")) == str(vendor_id):
+                        old_v = fmt.number(v.get("cost"))
+                        if old_v is None or abs(old_v - float(cost)) > 0.001:
+                            record["cost"] = cost
+                            vendor_changed = True
+                            changes.append(f"vendor number {fmt.text(v.get('value'))} cost "
+                                           f"{old_v if old_v is not None else '(none)'} -> {cost}")
+                    kept.append(record)
+                if vendor_changed:
+                    body["ItemVendorNums"] = {"ItemVendorNum": kept}
+                if not body:
+                    raise RuleViolation(f"Refused: {item_label(item)} already costs {cost}; nothing to change.")
+                price = fmt.number(fmt.prices(item).get("Default"))
+                if price is not None and price <= float(cost):
+                    warnings.append(f"{item_label(item)}: cost {cost} is not below its Default price {price:.2f}.")
+                requests.append(PlannedRequest(f"{item_label(item)}: " + "; ".join(changes), "PUT",
+                                               f"Item/{item_id}.json", body))
+            summary = (f"Set the default cost of {len(requests)} item(s) as listed, and the cost on each item's vendor "
+                       "number for its default vendor. Other vendor numbers are sent back unchanged. Prices, stock and "
+                       "everything else on the items stay as they are.")
+            return Plan("update_item_costs", summary, requests, warnings)
+
+        return self._run("update_item_costs", dry_run, confirm_code, build)
+
     # ---- 14. reorder point and level ---------------------------------------------------------------------
 
     def set_reorder_levels(self, items: list[dict], dry_run: bool = True, confirm_code: str | None = None) -> dict:

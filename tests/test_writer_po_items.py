@@ -985,3 +985,42 @@ def test_batch_reenters_onto_the_po_named(writer, reads, tmp_path):
     assert [e[0] for e in plan["entries"][0]["sig"]["edits"]] == ["DELETE", "PUT"]
     with pytest.raises(RuleViolation, match="has reference 112423, not 999"):
         writer.intake_invoices(_invoice_file(tmp_path, [{**again, "invoice_number": "999"}]), 1, 1)
+
+
+# ---- update_item_costs -------------------------------------------------------------------------------------------
+
+
+def test_cost_change_sets_default_and_default_vendor_number_cost(writer, numbered):
+    by_id = {i["itemID"]: i for i in numbered.data["Item"]}
+    by_id["1346"]["defaultVendorID"] = "1"
+    by_id["1346"]["ItemVendorNums"] = {"ItemVendorNum": [
+        {"itemVendorNumID": "7", "vendorID": "1", "value": "CV-40RC", "cost": "60"},
+        {"itemVendorNumID": "9", "vendorID": "21", "value": "X-1", "cost": "10"}]}
+    result = writer.update_item_costs([{"item_id": 1346, "cost": 70}])
+    [req] = result["requests"]
+    assert req["body"]["defaultCost"] == "70.00"
+    assert req["body"]["ItemVendorNums"]["ItemVendorNum"] == [
+        {"itemVendorNumID": "7", "vendorID": "1", "value": "CV-40RC", "cost": "70.00"},
+        {"itemVendorNumID": "9", "vendorID": "21", "value": "X-1", "cost": "10"}]
+
+
+def test_cost_change_without_vendor_number_sends_default_cost_only(writer, reads):
+    result = writer.update_item_costs([{"item_id": 1644, "cost": 12.5}])
+    [req] = result["requests"]
+    assert set(req["body"]) == {"defaultCost"} and req["body"]["defaultCost"] == "12.50"
+
+
+@pytest.mark.parametrize("items, message", [
+    ([{"item_id": 1700, "cost": 1}], "archived"),
+    ([{"item_id": 1644, "cost": 1}, {"item_id": 1644, "cost": 2}], "listed twice"),
+])
+def test_cost_rules(writer, reads, items, message):
+    with pytest.raises(RuleViolation, match=message):
+        writer.update_item_costs(items)
+
+
+def test_cost_already_set_is_refused(writer, reads):
+    by_id = {i["itemID"]: i for i in reads.data["Item"]}
+    cost = float(by_id["1644"]["defaultCost"])
+    with pytest.raises(RuleViolation, match="nothing to change"):
+        writer.update_item_costs([{"item_id": 1644, "cost": cost}])

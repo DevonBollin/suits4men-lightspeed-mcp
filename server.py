@@ -991,6 +991,24 @@ def update_item_prices(
     return run(lambda w: w.update_item_prices([i.model_dump() for i in items], dry_run, confirm_code), writer)
 
 
+class CostChange(BaseModel):
+    item_id: Annotated[int, Field(description="The item.")]
+    cost: Annotated[float, Field(description="New default cost (the latest invoice's unit cost).")]
+
+
+@write_tool
+def update_item_costs(
+    items: Annotated[list[CostChange], Field(description="Items and their new default costs (max 100).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Change many items' default costs in one approval (standing rule: default cost follows the latest
+    invoice). The cost on each item's vendor number for its default vendor is set to the same amount, so
+    purchase orders use it; other vendor numbers are kept. Refuses an item already at that cost. Prices,
+    stock and everything else are never touched."""
+    return run(lambda w: w.update_item_costs([i.model_dump() for i in items], dry_run, confirm_code), writer)
+
+
 class ReorderSetting(BaseModel):
     item_id: Annotated[int, Field(description="The item.")]
     reorder_point: Annotated[int | None, Field(description="Order more when stock falls to this.")] = None

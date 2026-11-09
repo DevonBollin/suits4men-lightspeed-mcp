@@ -78,7 +78,7 @@ def test_exactly_these_write_tools():
         "create_matrix", "add_matrix_variants", "add_variants_from_file", "update_item_fields", "add_po_lines", "receive_po_lines",
         "move_items_into_matrix", "rename_matrix_items", "assign_custom_skus", "archive_item", "create_items", "create_purchase_order",
         "remove_po_lines", "update_purchase_order", "update_po_lines", "set_vendor_numbers", "intake_invoice", "intake_invoices",
-        "update_matrix", "create_vendor", "create_brand", "update_item_prices", "set_reorder_levels",
+        "update_matrix", "create_vendor", "create_brand", "update_item_prices", "update_item_costs", "set_reorder_levels",
         "archive_purchase_order", "correct_vendor_numbers", "update_vendor", "archive_vendor", "rename_brand",
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",

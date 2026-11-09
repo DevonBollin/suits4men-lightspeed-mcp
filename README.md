@@ -266,6 +266,7 @@ across several entries and switched over atomically. See
 | `create_vendor` | `POST Vendor.json`: name (as the vendor writes it) and account number | Create a duplicate or near-duplicate (see below); update or archive a vendor |
 | `create_brand` | `POST Manufacturer.json`: the brand's name | Create a duplicate or near-duplicate; Lightspeed can't delete a brand |
 | `update_item_prices` | `PUT Item/<id>.json` with all three price levels, only the asked-for ones changed | Change anything but prices; it is the only tool that changes an existing item's price |
+| `update_item_costs` | `PUT Item/<id>.json`: default cost, and the cost on the item's vendor number for its default vendor (other vendor numbers kept) | Change prices, stock or anything else |
 | `set_reorder_levels` | `PUT ItemShop/<id>.json`: reorder point and level for the shop | Send stock (only `adjust_stock` can) |
 | `archive_purchase_order` | `DELETE Order/<id>.json` (Lightspeed archives) for a PO where nothing was received; logged first | Archive a PO with goods received, or a finished one |
 | `correct_vendor_numbers` | `PUT Item/<id>.json`: an existing vendor number's new value (its ID and cost kept) | Remove a vendor number (not documented) |
