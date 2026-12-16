@@ -314,30 +314,45 @@ Size ranges are the store's full carried range. A given matrix uses only the sub
 | Related types | — |
 | Notes | Collar shapes sold under separate codes are separate matrices. Size strings are comparable only within a vendor |
 
-**Marquis — Slim**
+Grids below are the working plan (Devon, 2026-12-16), from the Marquis 2023 catalogue (`Catalogs/Marquis`) and The Suit Co feed of 2026-12-16 (`Catalogs/The Suit Co`). **Pending invoices**: confirm codes, colors and how sizes print.
 
-| Sleeve | Necks |
-|---|---|
-| 32/33 | 14.5, 15.5, 16.5, 17.5, 18.5 |
-| 34/35 | 15.5, 16.5, 17.5, 18.5 |
-| 36/37 | 15.5, 16.5, 17.5, 18.5 |
+Paired catalog necks (“15–15.5”) are recorded as the single neck on the label (`15.5`) (Devon, 2026-12-16).
 
-**Marquis — Classic**
+**Marquis core grid** (009 all colors, 009SL, 973SL Black and White)
 
 | Sleeve | Necks |
 |---|---|
 | 32/33 | 14.5, 15.5, 16.5, 17.5 |
-| 34/35 | 15.5, 16.5, 17.5, 18.5, 19.5, 20.5 |
-| 36/37 | 16.5, 17.5, 18.5, 19.5, 20.5, 22, 24 |
-| 38/39 | 18.5, 19.5, 20.5, 22, 24 |
+| 34/35 | 15.5, 16.5, 17.5, 18.5 |
+| 36/37 | 16.5, 17.5, 18.5 |
 
-**Vitarelli** (fit **TBD**)
+**Marquis 009 core colors only** (the 11 colors on catalog p. 2) add 15 and 16 in 32/33 and 34/35; 17 in 32/33, 34/35, 36/37; 17.5 and 18.5 in 38/39.
+
+**Marquis Big & Tall** (009X, 009BT)
 
 | Sleeve | Necks |
 |---|---|
-| 32/33 | 14.5, 15.5, 16.5, 17.5, 18.5 |
-| 34/35 | 14.5, 15.5, 16.5, 17.5, 18.5, 19, 20, 22, 24 |
-| 36/37 | 14.5, 15.5, 16.5, 17.5, 18.5, 19, 20, 22, 24 |
+| 34/35 | 19.5, 20.5 |
+| 36/37 | 19.5, 20.5, 22, 24 |
+| 38/39 | 19.5, 20.5, 22, 24 (38/39 in core colors only) |
+
+**Marquis Platino (973SL)**: numbered sizes only; Black and White only (Devon, 2026-12-16), in the core grid. Marquis sells the other 973SL colors in `S`–`2XL` only; the store does not carry them.
+
+**Vitarelli 285** (2-way stretch)
+
+| Sleeve | Necks |
+|---|---|
+| 32/33 | 14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18, 18.5, 19.5 |
+| 34/35 | 15, 15.5, 16, 16.5, 17, 17.5, 18, 18.5, 19, 19.5, 20, 21, 22 |
+| 36/37 | 16, 16.5, 17, 17.5, 18, 18.5, 19, 19.5, 20, 21, 22 |
+
+**Vitarelli 601** (4-way stretch, Slim; 253 patterns are listed further, to 23)
+
+| Sleeve | Necks |
+|---|---|
+| 32/33 | 14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18, 19.5 |
+| 34/35 | 15, 15.5, 16, 16.5, 17, 17.5, 18, 18.5, 19, 19.5 |
+| 36/37 | 16, 16.5, 17, 17.5, 18, 18.5, 19, 19.5 |
 
 ### 4.12 Tux Shirts
 
@@ -413,8 +428,8 @@ Reconstructed from the Lightspeed vendor list, the current inventory export, and
 | Marina Imports | `Marina Imports` | Giorgio Sanetti, Mundo, Tweed | Active | "Tweed" is a fabric, not a brand |
 | Tiglio | `Tiglio` | Tiglio, Canaletto | Active | — |
 | Cosani | `Cosani` | Angelo Rossi | Active | — |
-| The Suit Co. | `The Suit Co.` | Vitarelli (suits, pants) | Active | — |
-| Jade Eastern Trading | `Marquis / Jade Eastern Trading Inc.` (used), `Marquis /Jade Eastern Trading Inc` (unused) | Marquis, Vitarelli (shirts) | Active | Merge records. Split combined brand "Marquis / Vitarelli" |
+| The Suit Co. | `The Suit Co.` | Vitarelli (all Vitarelli, shirts included; Devon, 2026-12-16) | Active | — |
+| Jade Eastern Trading | `Marquis / Jade Eastern Trading Inc.` (used), `Marquis /Jade Eastern Trading Inc` (unused) | Marquis only (Devon, 2026-12-16) | Active | Merge records. Split combined brand "Marquis / Vitarelli" |
 | Harmony Clothes | `Harmony Clothes` | Harmony | Active | — |
 | PB Aristo | `PB Aristo Inc. - Paul Betenly` (used), `PB Aristo Inc - Paul Betenly` (unused); `Natsun America Co - Paul Betenly` (disabled) | Paul Betenly | Active | Merge records |
 | Desen Suiting Company | `Desen Suiting Company` | Desen | Active | — |
@@ -672,8 +687,11 @@ Current price points: "Dress Shirts (Standard)" $44.95 (Marquis / Vitarelli) and
 
 | Matrix description | Category | Vendor | Vendor codes | Fits |
 |---|---|---|---|---|
-| Marquis Dress Shirt | Dress Shirts | Jade Eastern Trading | TBD | Slim, Classic |
-| Vitarelli Dress Shirt | Dress Shirts | Jade Eastern Trading | TBD | TBD |
+| Marquis Dress Shirt | Dress Shirts | Jade Eastern Trading | `009`, `009SL` | Classic, Slim |
+| Marquis Big & Tall Dress Shirt | Dress Shirts | Jade Eastern Trading | `009X`, `009BT` | Classic |
+| Marquis Platino Dress Shirt | Dress Shirts | Jade Eastern Trading | `973SL` | Slim |
+| Vitarelli Stretch Dress Shirt | Dress Shirts | The Suit Co. | `285` (pending invoices) | No Fit attribute: MT3 Color/Size (Devon, 2026-12-16) |
+| Vitarelli 4-Way Stretch Dress Shirt | Dress Shirts | The Suit Co. | `601`, `253` (pending invoices) | Slim |
 | Christopher Lena Dress Shirt | Dress Shirts | Christopher Lena Shirt Co | TBD | TBD |
 | Renoir Cotton Dress Shirt | Dress Shirts | Renoir Fashions | `SS21x`, `CS022x` | Slim, Classic |
 | Renoir Dress Shirt | Dress Shirts | Renoir Fashions | `TC*` (poly-cotton) | Classic, Slim |
@@ -684,6 +702,12 @@ Current price points: "Dress Shirts (Standard)" $44.95 (Marquis / Vitarelli) and
 | Giorgio Fiorelli Tuxedo Shirt | Tux Shirts | Gruppo Bravo | `G1266` | Slim, Classic, Wing Tip |
 | Enzo Tovare Dress Shirt | Dress Shirts | Gruppo Bravo | `E61101-1`, `E61102-1` | Classic, Slim, French Cuff |
 | Enzo Tovare Tuxedo Shirt | Tux Shirts | Gruppo Bravo | `E71402-1` | — |
+
+Marquis and Vitarelli shirts (Devon, 2026-12-16; pending invoices):
+
+- Marquis: the store carries only 009, 009SL and 973SL. 009X and 009BT cost more, so they are their own matrix. Broadcloth and Stretch $44.95; Big & Tall price **TBD** (owner). Marquis is bought from Jade Eastern Trading only.
+- Vitarelli: bought from The Suit Co. only. Suit Co shirts were received into item 1470 at $12.00 cost and item 1468 “Premium Dress Shirts” at $15.00 cost. Plan: $12 lines (285) at $44.95; $15 lines (601/253) at $59.50. The store carries no Vitarelli French cuff shirts (Devon, 2026-12-16). The store carries no Vitarelli tux shirts (Devon, 2026-12-16). Codes behind each cost are inferred from the Suit Co feed and need an invoice.
+- Items 1470 and 1468 are renamed (OLD) and retired after the count; 1468 also holds Christopher Lena shirts.
 
 Volume: one shirt line in 20 colors × ~25 neck/sleeve combinations × 2 fits is ~1,000 possible variants. Variants are created on receipt only (§1.8).
 
@@ -1260,8 +1284,8 @@ Rules for every disposition:
 
 | Current item(s) | Retail | Target matrices | Disposition |
 |---|---|---|---|
-| Dress Shirts (Standard) (brand "Marquis / Vitarelli") | $44.95 | Marquis Dress Shirt; Vitarelli Dress Shirt | Migrate; split brand |
-| Premium Dress Shirts (Christopher Lena) | $59.50 | Christopher Lena Dress Shirt | Migrate |
+| Dress Shirts (Standard) (brand "Marquis / Vitarelli") | $44.95 | Marquis Dress Shirt; Marquis Big & Tall Dress Shirt; Marquis Platino Dress Shirt; Vitarelli Stretch Dress Shirt | Migrate; split brand |
+| Premium Dress Shirts (Christopher Lena; also Suit Co Vitarelli at $15 cost) | $59.50 | Christopher Lena Dress Shirt; Vitarelli 4-Way Stretch Dress Shirt | Migrate |
 | Giorgio Fiorelli Boys Shirt | $29.95 | — | Sell through (no boys' items) |
 | DeNiko Sweaters | $19.95 | — | Sell through (DeNiko disabled) |
 
