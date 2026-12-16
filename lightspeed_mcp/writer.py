@@ -192,25 +192,33 @@ def iso_date(value, what: str) -> str:
 # Incidentals whose label says they are freight go to the PO's Shipping, which Lightspeed spreads onto
 # the items' cost at check-in (live: PO 219). The rest go to Other.
 SHIPPING_WORDS = re.compile(r"\b(freight|shipping|ship|delivery|postage|courier|ups|fedex|usps|dhl)\b", re.IGNORECASE)
+# Incidentals whose label says they are a discount go to the PO's own Discount (a money amount), which Lightspeed
+# spreads onto the items' cost at check-in by the PO's discountMethod ("evenly", by quantity: the store's rule,
+# Devon 2026-12-16). A credit (returned goods, an error) stays under Other.
+DISCOUNT_WORDS = re.compile(r"\b(discount|allowance|rebate)\b", re.IGNORECASE)
+INCIDENTAL_KINDS = ("shipping", "discount", "other")
 INCIDENTALS_PREFIX = "Incidentals: "
 MAX_INSTRUCTIONS_LENGTH = 255
 
 
-def incidental_totals(entries: list[dict]) -> tuple[str, str, str]:
-    """Labeled extra charges on a document (freight, handling, hangers, a credit ...) as the PO's Shipping
-    and Other cost, plus the line that records the breakdown on the PO. Each entry: label, amount, and
-    kind "shipping" or "other" (by default from the label). Other may be negative (a discount or credit,
-    per Lightspeed's Order docs); Shipping may not."""
-    ship, other, parts = 0.0, 0.0, []
+def incidental_totals(entries: list[dict]) -> tuple[str, str, str, str]:
+    """Labeled extra charges on a document (freight, handling, hangers, a discount, a credit ...) as the PO's
+    Shipping, Other cost and Discount, plus the line that records the breakdown on the PO. Each entry: label,
+    amount, and kind "shipping", "discount" or "other" (by default from the label). Other may be negative (a
+    credit); Shipping may not; a discount is entered negative (as on the document) or positive and is returned
+    as a positive amount off."""
+    ship, other, discount, parts = 0.0, 0.0, 0.0, []
     for n, entry in enumerate(entries, 1):
         label = rules.clean(entry.get("label"))
         if not label:
             raise RuleViolation(f"Refused: incidental {n} needs a label, e.g. 'Freight' or 'Hangers'.")
         if len(label) > 40 or ";" in label:
             raise RuleViolation(f"Refused: incidental label '{label}' (at most 40 characters, no ';').")
-        kind = rules.clean(entry.get("kind")).lower() or ("shipping" if SHIPPING_WORDS.search(label) else "other")
-        if kind not in ("shipping", "other"):
-            raise RuleViolation(f"Refused: incidental '{label}': kind is 'shipping' or 'other', not '{entry.get('kind')}'.")
+        kind = rules.clean(entry.get("kind")).lower() or ("discount" if DISCOUNT_WORDS.search(label) else
+                                                          "shipping" if SHIPPING_WORDS.search(label) else "other")
+        if kind not in INCIDENTAL_KINDS:
+            raise RuleViolation(f"Refused: incidental '{label}': kind is 'shipping', 'discount' or 'other', "
+                                f"not '{entry.get('kind')}'.")
         amount = float(signed_money(entry.get("amount"), f"incidental '{label}'"))
         if amount == 0:
             raise RuleViolation(f"Refused: incidental '{label}' is 0.")
@@ -218,10 +226,14 @@ def incidental_totals(entries: list[dict]) -> tuple[str, str, str]:
             raise RuleViolation(f"Refused: incidental '{label}' is a credit; credits go under other costs (kind 'other').")
         if kind == "shipping":
             ship += amount
+        elif kind == "discount":
+            discount += abs(amount)
+            amount = -abs(amount)
         else:
             other += amount
-        parts.append(f"{label} {amount:.2f}" + (" (shipping)" if kind == "shipping" else ""))
-    return f"{round(ship, 2):.2f}", f"{round(other, 2):.2f}", INCIDENTALS_PREFIX + "; ".join(parts)
+        parts.append(f"{label} {amount:.2f}" + (f" ({kind})" if kind != "other" else ""))
+    return (f"{round(ship, 2):.2f}", f"{round(other, 2):.2f}", f"{round(discount, 2):.2f}",
+            INCIDENTALS_PREFIX + "; ".join(parts))
 
 
 def with_incidentals_note(current: str | None, note: str) -> str:
@@ -1563,14 +1575,17 @@ class InventoryWriter:
     # How a PO's shipping reaches its items' costs (Lightspeed's Order.shippingCostMethod). The store's POs
     # spread it evenly by quantity (decided 2026-11-05); Lightspeed's own default for a PO made through the
     # API is "total" (not applied to items), so every new PO sets it.
+    # The PO's discount the same way (Order.discountMethod): split evenly by quantity (Devon, 2026-12-16). Every new
+    # PO sets both.
     SHIPPING_SPLITS = {"evenly": "split evenly onto the items by quantity", "total": "not applied to items"}
     DEFAULT_SHIPPING_SPLIT = "evenly"
+    DEFAULT_DISCOUNT_SPLIT = "evenly"
 
     @classmethod
-    def _shipping_split(cls, value) -> str:
+    def _shipping_split(cls, value, what: str = "shipping_split") -> str:
         key = (rules.clean(value) or "").lower()
         if key not in cls.SHIPPING_SPLITS:
-            raise RuleViolation(f"Refused: shipping_split must be one of {', '.join(cls.SHIPPING_SPLITS)} "
+            raise RuleViolation(f"Refused: {what} must be one of {', '.join(cls.SHIPPING_SPLITS)} "
                                 f"(evenly = split onto the items by quantity; total = not applied to items).")
         return key
 
@@ -1591,9 +1606,13 @@ class InventoryWriter:
         if incidentals:
             if ship_cost is not None or other_cost is not None:
                 raise RuleViolation("Refused: give either ship_cost / other_cost or incidentals, not both.")
-            ship_text, other_text, note = incidental_totals(incidentals)
+            ship_text, other_text, discount_text, note = incidental_totals(incidentals)
             fields = {"shipCost": ship_text, "otherCost": other_text,
                       "stockInstructions": with_incidentals_note(fmt.text((order or {}).get("stockInstructions")), note)}
+            # The incidentals replace the breakdown, so a discount no longer on it is cleared too.
+            current_discount = 0.0 if order is None else (fmt.number(order.get("discountMoneyValue")) or 0)
+            if float(discount_text) or current_discount:
+                fields.update({"discountIsPercent": "false", "discountMoneyValue": discount_text})
         else:
             if order is None or ship_cost is not None:
                 fields["shipCost"] = money_or_zero(ship_cost, "shipping cost")
@@ -1601,12 +1620,21 @@ class InventoryWriter:
                 fields["otherCost"] = "0.00" if other_cost in (None, "") else signed_money(other_cost, "other cost")
         if order is None:
             parts = [f"shipping {fields['shipCost']}", f"other costs {fields['otherCost']}"]
+            if "discountMoneyValue" in fields:
+                parts.append(f"discount {fields['discountMoneyValue']}")
             return fields, parts + ([fields["stockInstructions"]] if "stockInstructions" in fields else [])
         changed, parts = {}, []
         for key, label in (("shipCost", "shipping"), ("otherCost", "other costs")):
             if key in fields and abs(float(fields[key]) - (fmt.number(order.get(key)) or 0)) > 0.001:
                 changed[key] = fields[key]
                 parts.append(f"{label} {fmt.number(order.get(key)) or 0:.2f} -> {fields[key]}")
+        if "discountMoneyValue" in fields:
+            before = 0.0 if fmt.text(order.get("discountIsPercent")) == "true" else (fmt.number(order.get("discountMoneyValue")) or 0)
+            if abs(float(fields["discountMoneyValue"]) - before) > 0.001 or fmt.text(order.get("discountIsPercent")) == "true":
+                if fmt.number(order.get("discountPercentValue")):
+                    raise RuleViolation("Refused: this PO has a percentage discount set in Lightspeed; change it there.")
+                changed.update(discountIsPercent="false", discountMoneyValue=fields["discountMoneyValue"])
+                parts.append(f"discount {before:.2f} -> {fields['discountMoneyValue']}")
         if "stockInstructions" in fields and fields["stockInstructions"] != (fmt.text(order.get("stockInstructions")) or ""):
             changed["stockInstructions"] = fields["stockInstructions"]
             parts.append(fields["stockInstructions"].splitlines()[-1])
@@ -1629,8 +1657,8 @@ class InventoryWriter:
                                 f"{same[0].get('orderID')}. Use that PO instead of making a second one.")
         costs, parts = self._order_costs(ship_cost, other_cost, incidentals)
         body = {"vendorID": str(vendor.get("vendorID")), "shopID": self._single_shop(), "refNum": ref, **costs,
-                "shippingCostMethod": self.DEFAULT_SHIPPING_SPLIT}
-        parts = parts + [f"shipping {self.SHIPPING_SPLITS[self.DEFAULT_SHIPPING_SPLIT]}"]
+                "shippingCostMethod": self.DEFAULT_SHIPPING_SPLIT, "discountMethod": self.DEFAULT_DISCOUNT_SPLIT}
+        parts = parts + [f"shipping and discount {self.SHIPPING_SPLITS[self.DEFAULT_SHIPPING_SPLIT]}"]
         return body, fmt.text(vendor.get("name")) or "", parts
 
     def create_purchase_order(self, vendor_id: int, ref_num: str, ship_cost: float | None = None,
@@ -1692,7 +1720,7 @@ class InventoryWriter:
                               other_cost: float | None = None, ordered_date: str | None = None,
                               received_date: str | None = None, dry_run: bool = True,
                               confirm_code: str | None = None, incidentals: list[dict] | None = None,
-                              shipping_split: str | None = None) -> dict:
+                              shipping_split: str | None = None, discount_split: str | None = None) -> dict:
         def build() -> Plan:
             order = self._open_order(order_id)
             body: dict = {}
@@ -1712,14 +1740,18 @@ class InventoryWriter:
             costs, cost_changes = self._order_costs(ship_cost, other_cost, incidentals, order)
             body.update(costs)
             changes += cost_changes
-            if shipping_split is not None:
-                split = self._shipping_split(shipping_split)
-                current = (fmt.text(order.get("shippingCostMethod")) or "").lower()
+            for value, key, what, label in ((shipping_split, "shippingCostMethod", "shipping_split", "shipping"),
+                                            (discount_split, "discountMethod", "discount_split", "discount")):
+                if value is None:
+                    continue
+                split = self._shipping_split(value, what)
+                current = (fmt.text(order.get(key)) or "").lower()
                 if split != current:
-                    body["shippingCostMethod"] = split
-                    changes.append(f"shipping {self.SHIPPING_SPLITS.get(current, current or 'unset')} -> "
+                    body[key] = split
+                    changes.append(f"{label} {self.SHIPPING_SPLITS.get(current, current or 'unset')} -> "
                                    f"{self.SHIPPING_SPLITS[split]}")
-                    if any(fmt.integer(line.get("checkedIn")) for line in self._order_lines(order_id)):
+                    if (not any("new split" in w for w in warnings)
+                            and any(fmt.integer(line.get("checkedIn")) for line in self._order_lines(order_id))):
                         warnings.append("Some of this PO is already added to inventory; the new split does not "
                                         "change the cost of what was already checked in.")
             for value, key, label in ((ordered_date, "orderedDate", "ordered date (status Ordered)"),

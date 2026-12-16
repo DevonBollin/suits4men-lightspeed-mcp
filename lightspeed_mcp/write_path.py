@@ -197,15 +197,16 @@ NEW_BRAND = Route("POST", re.compile(r"Manufacturer\.json"), frozenset({"name"})
 # A new, empty purchase order (lines are added separately; the docs don't allow lines in this POST).
 NEW_ORDER = Route("POST", re.compile(r"Order\.json"),
                   frozenset({"vendorID", "shopID", "refNum", "shipCost", "otherCost", "stockInstructions",
-                             "shippingCostMethod"}))
+                             "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue"}))
 # A PO's own fields. orderedDate moves it to Ordered, receivedDate to Check In. stockInstructions (the
 # note for receiving staff) holds the breakdown of the document's incidentals. Never `complete`
 # or `archived`: finishing a PO stays a click in Lightspeed, after Add Received To Inventory.
 # shippingCostMethod: whether the PO's shipping is spread onto its lines' costs ("evenly", by quantity) or not
-# ("total"); the store's POs use "evenly" (decided 2026-11-05).
+# ("total"); the store's POs use "evenly" (decided 2026-11-05). discountMethod: the same for the PO's discount
+# (evenly, Devon 2026-12-16), whose amount is a money value (discountIsPercent false, discountMoneyValue).
 ORDER_HEADER = Route("PUT", re.compile(r"Order/\d+\.json"),
                      frozenset({"refNum", "shipCost", "otherCost", "stockInstructions", "orderedDate", "receivedDate",
-                                "shippingCostMethod"}))
+                                "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue"}))
 # A line's quantity and unit cost (price = originalPrice = the invoice's unit cost; Lightspeed
 # spreads shipping into price later, by the PO's own setting).
 ORDER_LINE_EDIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), frozenset({"quantity", "price", "originalPrice"}))

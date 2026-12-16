@@ -90,7 +90,8 @@ def test_new_po_payload(writer):
     [request] = result["requests"]
     assert request["method"] == "POST" and request["path"].endswith("/Order.json")
     assert request["body"] == {"vendorID": "1", "shopID": "1", "refNum": "INV-5521", "shipCost": "58.82",
-                               "otherCost": "0.00", "shippingCostMethod": "evenly"}
+                               "otherCost": "0.00", "shippingCostMethod": "evenly",
+                               "discountMethod": "evenly"}
 
 
 @pytest.mark.parametrize("kwargs, message", [
@@ -291,7 +292,8 @@ def test_intake_plan_for_a_new_invoice(writer):
         ("POST", "OrderLine.json"), ("POST", "OrderLine.json"), ("POST", "OrderLine.json"),
         ("PUT", "Order/{new:order}.json")]
     assert reqs[0]["body"] == {"vendorID": "1", "shopID": "1", "refNum": "INV-7001", "shipCost": "40.00",
-                               "otherCost": "0.00", "shippingCostMethod": "evenly"}
+                               "otherCost": "0.00", "shippingCostMethod": "evenly",
+                               "discountMethod": "evenly"}
     assert reqs[1]["body"] == {"ItemVendorNums": {"ItemVendorNum": [{"vendorID": "1", "value": "CV-50SC",
                                                                      "cost": "63.50"}]}, "manufacturerSku": "CV-50SC"}
     variant, tie = reqs[2]["body"], reqs[3]["body"]
@@ -707,7 +709,7 @@ def test_updating_incidentals_replaces_only_their_line(writer, reads):
     (dict(incidentals=[{"label": "", "amount": 5}]), "needs a label"),
     (dict(incidentals=[{"label": "Freight", "amount": 0}]), "is 0"),
     (dict(incidentals=[{"label": "Freight refund", "amount": -5}]), "credits go under other"),
-    (dict(incidentals=[{"label": "Hangers", "amount": 5, "kind": "misc"}]), "kind is 'shipping' or 'other'"),
+    (dict(incidentals=[{"label": "Hangers", "amount": 5, "kind": "misc"}]), "kind is 'shipping', 'discount' or 'other'"),
     (dict(incidentals=[{"label": "Hangers; boxes", "amount": 5}]), "no ';'"),
     (dict(incidentals=[{"label": "Hangers", "amount": "five"}]), "not a number"),
 ])
@@ -1024,3 +1026,52 @@ def test_cost_already_set_is_refused(writer, reads):
     cost = float(by_id["1644"]["defaultCost"])
     with pytest.raises(RuleViolation, match="nothing to change"):
         writer.update_item_costs([{"item_id": 1644, "cost": cost}])
+
+
+# ---- discounts: the PO's own Discount, split evenly like shipping (Devon 2026-12-16) ------------------------
+
+
+def test_a_discount_incidental_goes_to_the_pos_discount_not_other(writer):
+    body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5530", incidentals=[
+        {"label": "Freight", "amount": 20}, {"label": "Courtesy discount", "amount": -12.5},
+        {"label": "Credit", "amount": -3}])["requests"][0]["body"]
+    assert body["shipCost"] == "20.00" and body["otherCost"] == "-3.00"
+    assert body["discountIsPercent"] == "false" and body["discountMoneyValue"] == "12.50"
+    assert body["shippingCostMethod"] == "evenly" and body["discountMethod"] == "evenly"
+    assert body["stockInstructions"] == ("Incidentals: Freight 20.00 (shipping); Courtesy discount -12.50 (discount); "
+                                         "Credit -3.00")
+
+
+def test_a_discount_can_be_named_by_kind_and_entered_positive(writer):
+    body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5531", incidentals=[
+        {"label": "Early pay", "amount": 7, "kind": "discount"}])["requests"][0]["body"]
+    assert body["discountMoneyValue"] == "7.00" and body["otherCost"] == "0.00"
+
+
+def test_no_discount_sends_no_discount_amount(writer):
+    body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5532",
+                                        incidentals=[{"label": "Freight", "amount": 5}])["requests"][0]["body"]
+    assert "discountMoneyValue" not in body and body["discountMethod"] == "evenly"
+
+
+def test_updating_incidentals_sets_and_clears_the_discount(writer, reads):
+    reads.data["Order"][0].update(shipCost="10", otherCost="0", discountIsPercent="true", discountPercentValue="0",
+                                  discountMoneyValue="0", stockInstructions="Incidentals: Freight 10.00 (shipping)")
+    result = writer.update_purchase_order(853, incidentals=[{"label": "Freight", "amount": 10},
+                                                           {"label": "Discount", "amount": -4}])
+    body = result["requests"][0]["body"]
+    assert body["discountIsPercent"] == "false" and body["discountMoneyValue"] == "4.00"
+    assert "discount 0.00 -> 4.00" in result["summary"]
+    reads.data["Order"][0].update(discountIsPercent="false", discountMoneyValue="4",
+                                  stockInstructions="Incidentals: Freight 10.00 (shipping); Discount -4.00 (discount)")
+    body = writer.update_purchase_order(853, incidentals=[{"label": "Freight", "amount": 10}])["requests"][0]["body"]
+    assert body["discountMoneyValue"] == "0.00"
+
+
+def test_update_po_discount_split(writer, reads):
+    reads.data["Order"][0].update(shippingCostMethod="total", discountMethod="total")
+    result = writer.update_purchase_order(853, shipping_split="evenly", discount_split="evenly")
+    assert result["requests"][0]["body"] == {"shippingCostMethod": "evenly", "discountMethod": "evenly"}
+    assert sum("already added to inventory" in w for w in result["warnings"]) == 1
+    with pytest.raises((RuleViolation, WriteRefused), match="discount_split must be one of"):
+        writer.update_purchase_order(853, discount_split="by cost")

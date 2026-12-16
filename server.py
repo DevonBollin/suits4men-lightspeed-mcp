@@ -757,7 +757,7 @@ def create_items(
 class Incidental(BaseModel):
     label: Annotated[str, Field(description="What the charge is, as on the document, e.g. 'Freight', 'Handling', 'Hangers', 'Credit'.")]
     amount: Annotated[float, Field(description="The amount; negative for a discount or credit.")]
-    kind: Annotated[str | None, Field(description="'shipping' (spread onto the items' cost at check-in) or 'other'. Empty: 'shipping' when the label says freight, shipping, delivery or postage, else 'other'.")] = None
+    kind: Annotated[str | None, Field(description="'shipping' (the PO's Shipping), 'discount' (the PO's Discount) or 'other'. Shipping and discount are both split evenly onto the items' cost by quantity at check-in; other is not. Empty: 'discount' when the label says discount, allowance or rebate; 'shipping' when it says freight, shipping, delivery or postage; else 'other'. A credit (returned goods, an error) is 'other'.")] = None
 
 
 Incidentals = Annotated[list[Incidental] | None, Field(description="Instead of ship_cost / other_cost: the document's extra charges one by one (freight, handling, hangers, fees, credits). They are added up into the PO's Shipping and Other cost, and the breakdown is kept on the PO (its stock instructions).")]
@@ -777,7 +777,7 @@ def create_purchase_order(
     (so one invoice can't be entered twice). Lines are added with add_po_lines; for a whole invoice,
     intake_invoice does everything in one approval."""
     return run(lambda w: w.create_purchase_order(vendor_id, ref_num, ship_cost, other_cost, dry_run, confirm_code,
-                                                 [i.model_dump() for i in incidentals or []], replace), writer)
+                                                 [i.model_dump() for i in incidentals or []]), writer)
 
 
 @write_tool
@@ -792,17 +792,22 @@ def update_purchase_order(
     shipping_split: Annotated[str | None, Field(description="How the PO's shipping reaches item costs: 'evenly' "
                                                 "(split onto the items by quantity, the store's setting) or 'total' "
                                                 "(not applied to items). Set it before check-in.")] = None,
+    discount_split: Annotated[str | None, Field(description="How the PO's discount reaches item costs: 'evenly' "
+                                                "(split onto the items by quantity, the store's setting) or 'total' "
+                                                "(not applied to items). Set it before check-in.")] = None,
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:
     """Change a PO's reference, shipping or other costs (or its itemized incidentals, which replace the
-    breakdown kept on it), how its shipping is split onto item costs, or its ordered / received date
+    breakdown kept on it, a discount among them going to the PO's Discount), how its shipping and discount are
+    split onto item costs, or its ordered / received date
     (which move it to Ordered / Check In; Lightspeed needs at least one line for that). Never marks it
     finished: that and Add Received To Inventory stay clicks in Lightspeed. New POs (create_purchase_order,
-    intake_invoice) are always created with shipping split evenly by quantity."""
+    intake_invoice) are always created with shipping and discount split evenly by quantity."""
     return run(lambda w: w.update_purchase_order(order_id, ref_num, ship_cost, other_cost, ordered_date,
                                                  received_date, dry_run, confirm_code,
-                                                 [i.model_dump() for i in incidentals or []], shipping_split), writer)
+                                                 [i.model_dump() for i in incidentals or []], shipping_split,
+                                                 discount_split), writer)
 
 
 class PoLineEdit(BaseModel):
