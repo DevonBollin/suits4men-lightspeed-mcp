@@ -223,6 +223,8 @@ ORDER_LINE_INTAKE = Route("PUT", re.compile(r"OrderLine/\d+\.json"),
                           frozenset({"quantity", "originalPrice", "numReceived"}) | LINE_SPLIT_FIELDS)
 # A line's share of the shipping and discount only.
 ORDER_LINE_SPLIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), LINE_SPLIT_FIELDS)
+# The same plus the line's unit cost: a vendor's size upcharge put on the large sizes' cost (split_po_costs).
+ORDER_LINE_SIZES = Route("PUT", re.compile(r"OrderLine/\d+\.json"), LINE_SPLIT_FIELDS | {"originalPrice"})
 
 # Tool name -> the kinds of request it may send. Nothing else can be written.
 WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
@@ -242,7 +244,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "remove_po_lines": (REMOVE_ORDER_LINE, ORDER_LINE_SPLIT),
     "update_purchase_order": (ORDER_HEADER, ORDER_LINE_SPLIT),
     # Every line's share of its PO's shipping and discount, and the PO's split set to evenly.
-    "split_po_costs": (ORDER_HEADER, ORDER_LINE_SPLIT),
+    "split_po_costs": (ORDER_HEADER, ORDER_LINE_SIZES),
     "update_po_lines": (ORDER_LINE_EDIT,),
     "set_vendor_numbers": (ITEM_VENDOR_NUMBERS,),
     # One invoice or packing slip, approved once: a PO (new or existing), new items, vendor

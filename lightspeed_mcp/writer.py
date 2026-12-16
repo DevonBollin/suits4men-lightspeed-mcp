@@ -202,7 +202,58 @@ SHIPPING_WORDS = re.compile(r"\b(freight|shipping|ship|delivery|postage|courier|
 # spreads onto the items' cost at check-in by the PO's discountMethod ("evenly", by quantity: the store's rule,
 # Devon 2026-12-16). A credit (returned goods, an error) stays under Other.
 DISCOUNT_WORDS = re.compile(r"\b(discount|allowance|rebate)\b", re.IGNORECASE)
-INCIDENTAL_KINDS = ("shipping", "discount", "other")
+INCIDENTAL_KINDS = ("shipping", "discount", "other", "sizes")
+
+# Vendor size upcharges printed as one lump on the invoice, put on the cost of the sizes they are for instead of
+# being spread over the PO (Devon, 2026-12-16). Weyco (Stacy Adams, vendor 89) "Large Size Charges": size 13 free,
+# 14 $2.50, 15 and 16 $3.00 a pair, any width; fits 13 of the 14 open Weyco POs that carry one (PO 868: a 14
+# and a 15 = $5.50; PO 884: 14 + 15 + 16 = $8.50). Keyed by vendor ID: (label pattern, {size: per pair}).
+SIZE_UPCHARGES: dict[str, tuple[re.Pattern, dict[float, float]]] = {
+    "89": (re.compile(r"\blarge size", re.IGNORECASE), {14.0: 2.50, 15.0: 3.00, 16.0: 3.00}),
+}
+SHOE_SIZE_AT_END = re.compile(r" (\d{1,2}(?:\.5)?)(?: [A-Z]{1,4})?$")
+
+
+def size_of(text: str | None) -> float | None:
+    """A shoe size from an item description or size value ('Stacy Adams Maddox Black 14 W' -> 14.0, '10.5' -> 10.5)."""
+    text = (text or "").strip()
+    m = SHOE_SIZE_AT_END.search(" " + text)
+    return float(m.group(1)) if m else None
+
+
+def allocate_size_upcharges(vendor_id, entries: list[dict], sized: list[tuple[object, float | None, int]],
+                            refuse: bool) -> tuple[list[dict], dict[object, float], list[str]]:
+    """Find the vendor's size-upcharge entries among `entries` and put each on the sizes it is for. `sized`:
+    (key, size, quantity) per line. Returns the entries (a matched one gets kind 'sizes'), the extra unit cost per
+    key, and notes. A charge whose sizes don't add up to it is refused (`refuse`) or left to be split evenly."""
+    rule = SIZE_UPCHARGES.get(str(vendor_id))
+    if not rule:
+        return entries, {}, []
+    pattern, rates = rule
+    out, extras, notes = [], {}, []
+    for entry in entries:
+        kind = (rules.clean(entry.get("kind")) or "").lower()
+        label = rules.clean(entry.get("label")) or ""
+        if not pattern.search(label) or kind not in ("", "sizes"):
+            out.append(entry)
+            continue
+        amount = round(float(entry.get("amount") or 0), 2)
+        per_line = {key: rates[size] for key, size, qty in sized if size in rates and qty}
+        total = round(sum(rates[size] * qty for key, size, qty in sized if size in rates), 2)
+        if per_line and abs(total - amount) < 0.005:
+            for key, rate in per_line.items():
+                extras[key] = extras.get(key, 0.0) + rate
+            out.append({**entry, "kind": "sizes"})
+            notes.append(f"'{label}' {amount:.2f} goes on the large sizes' cost ({total:.2f} by the schedule).")
+        else:
+            message = (f"'{label}' is {amount:.2f}, but the sizes on this document come to {total:.2f} by the vendor's "
+                       f"schedule ({', '.join(f'{k:g}: {v:.2f}' for k, v in sorted(rates.items()))} a pair).")
+            if refuse:
+                raise RuleViolation("Refused: " + message + " Check the sizes, or give the charge kind 'other' to "
+                                    "split it evenly over the whole PO.")
+            notes.append(message + " Left split evenly.")
+            out.append(entry)
+    return out, extras, notes
 INCIDENTALS_PREFIX = "Incidentals: "
 MAX_INSTRUCTIONS_LENGTH = 255
 
@@ -237,7 +288,10 @@ def incidental_totals(entries: list[dict]) -> tuple[str, str, str, str]:
             raise RuleViolation(f"Refused: incidental '{label}' is a credit; credits go under other costs (kind 'other').")
         if kind == "discount":
             amount = -abs(amount)
-        ship += amount
+        if kind == "sizes" and amount < 0:
+            raise RuleViolation(f"Refused: incidental '{label}' (a size upcharge) can't be negative.")
+        if kind != "sizes":  # a size upcharge is on its lines' unit cost (allocate_size_upcharges)
+            ship += amount
         parts.append(f"{label} {amount:.2f}" + (f" ({kind})" if kind != "other" else ""))
     if round(ship, 2) < 0:
         raise RuleViolation(f"Refused: the credits and discounts ({ship:.2f} net) exceed the charges, and Lightspeed "
@@ -245,7 +299,7 @@ def incidental_totals(entries: list[dict]) -> tuple[str, str, str, str]:
     return f"{round(ship, 2):.2f}", "0.00", "0.00", INCIDENTALS_PREFIX + "; ".join(parts)
 
 
-NOTE_ENTRY = re.compile(r"^(.*) (-?\d+\.\d{2})(?: \((shipping|discount)\))?$")
+NOTE_ENTRY = re.compile(r"^(.*) (-?\d+\.\d{2})(?: \((shipping|discount|sizes)\))?$")
 # Lightspeed's values for a PO with no discount (what a new PO has).
 NO_DISCOUNT = {"discountIsPercent": "true", "discountMoneyValue": "0", "discount": "0"}
 
@@ -289,7 +343,7 @@ def fold_other_costs(order: dict) -> dict:
     else:
         entries = note_entries(order)
         credits = round(sum(a for _, a, _k in entries if a < 0), 2)
-        charges = round(sum(a for _, a, _k in entries if a > 0), 2)
+        charges = round(sum(a for _, a, _k in entries if a > 0 and _k != "sizes"), 2)
         if credits and abs(charges - ship) < 0.005:  # Shipping holds the charges alone: net the credits in
             fields = {"shipCost": f"{round(ship + credits, 2):.2f}"}
     if fields and float(fields["shipCost"]) < 0:
@@ -2055,15 +2109,21 @@ class InventoryWriter:
                 folded = fold_other_costs(order)
                 header.update(folded)
                 these: list[PlannedRequest] = []
+                lines = lines_by_order.get(oid, [])
+                moved = self._move_size_upcharges(order, {**order, **header}, lines, these, warnings)
+                if moved:
+                    header.update(moved)
                 if header:
+                    these.insert(0, None)  # the header goes first; filled in below
                     label = f"PO {oid}: " + ", ".join(
                         ([f"shipping {fmt.number(order.get('shipCost')) or 0:.2f} -> {header['shipCost']} (other "
                           f"{fmt.number(order.get('otherCost')) or 0:.2f} and credits netted in)"] if "shipCost" in folded else [])
                         + (["discount cleared"] if "discount" in folded else [])
+                        + ([f"size upcharge moved onto the large sizes' cost, shipping -> {moved['shipCost']}"]
+                           if moved else [])
                         + (["split evenly by quantity"] if {"shippingCostMethod", "discountMethod"} & set(header) else []))
-                    these.append(PlannedRequest(label, "PUT", f"Order/{oid}.json", header))
+                    these[0] = PlannedRequest(label, "PUT", f"Order/{oid}.json", header)
                 po_warnings: list[str] = []
-                lines = lines_by_order.get(oid, [])
                 split_onto_lines(these, {**order, **header}, lines, po_warnings, oid)
                 warnings += [f"PO {oid}: {w}" for w in po_warnings]
                 if not these:
@@ -2078,6 +2138,7 @@ class InventoryWriter:
                              + (f", shipping {fmt.number(order.get('shipCost')) or 0:.2f} -> {folded['shipCost']}"
                                 if "shipCost" in folded else "")
                              + (", discount cleared" if "discount" in folded else "")
+                             + (", size upcharge onto the large sizes" if moved else "")
                              + (", split set to evenly" if {"shippingCostMethod", "discountMethod"} & set(header) else ""))
                 requests += these
             if not requests:
@@ -2094,6 +2155,46 @@ class InventoryWriter:
                                            if len(requests) > 40 else None))
 
         return self._run("split_po_costs", dry_run, confirm_code, build)
+
+    def _move_size_upcharges(self, order: dict, after: dict, lines: list[dict], requests: list,
+                             warnings: list[str]) -> dict:
+        """For a PO whose vendor has a size schedule and whose breakdown still has the charge in Shipping: put it on
+        the large sizes' line costs (PUTs appended to `requests`) and return the header fields (Shipping less the
+        charge, the breakdown marking it 'sizes'). {} if nothing moves."""
+        vid = str(order.get("vendorID"))
+        if vid not in SIZE_UPCHARGES:
+            return {}
+        entries = note_entries(order)
+        pending = [{"label": label, "amount": amount, "kind": ""} for label, amount, kind in entries
+                   if kind == "other" and SIZE_UPCHARGES[vid][0].search(label)]
+        if not pending:
+            return {}
+        items = self._items_by_id([str(line.get("itemID")) for line in lines])
+        sized = [(str(line.get("orderLineID")), size_of(fmt.text((items.get(str(line.get("itemID"))) or {}).get("description"))),
+                  fmt.integer(line.get("quantity")) or 0) for line in lines]
+        _, extras, notes = allocate_size_upcharges(vid, pending, sized, refuse=False)
+        warnings += [f"PO {order.get('orderID')}: {n}" for n in notes if "Left split" in n]
+        if not extras:
+            return {}
+        moved_total = round(sum(extras[str(line.get("orderLineID"))] * (fmt.integer(line.get("quantity")) or 0)
+                                for line in lines if str(line.get("orderLineID")) in extras), 2)
+        if (fmt.integer(next((l.get("checkedIn") for l in lines if str(l.get("orderLineID")) in extras), 0)) or 0):
+            warnings.append(f"PO {order.get('orderID')}: a large size is already added to inventory; not moved.")
+            return {}
+        for line in lines:
+            key = str(line.get("orderLineID"))
+            if key in extras:
+                original = line_original(line) or 0.0
+                requests.append(PlannedRequest(f"PO line {key}: size upcharge {extras[key]:.2f} a pair onto its cost",
+                                               "PUT", f"OrderLine/{key}.json",
+                                               {"originalPrice": price_text(original + extras[key])}))
+        parts = [f"{label} {amount:.2f}" + (" (sizes)" if any(p["label"] == label for p in pending) else
+                                            f" ({kind})" if kind != "other" else "")
+                 for label, amount, kind in entries]
+        ship = (fmt.number(after.get("shipCost")) or 0.0) - moved_total
+        return {"shipCost": f"{round(ship, 2):.2f}",
+                "stockInstructions": with_incidentals_note(fmt.text(order.get("stockInstructions")),
+                                                           INCIDENTALS_PREFIX + "; ".join(parts))}
 
     def update_po_lines(self, order_id: int, lines: list[dict], dry_run: bool = True,
                         confirm_code: str | None = None) -> dict:
@@ -2226,6 +2327,9 @@ class InventoryWriter:
         invoice ends with the invoice's unit cost as its default cost (standing rule, 2026-11-05)."""
 
         def build() -> Plan:
+            # A Weyco size upcharge rebinds the incidentals (its kind becomes 'sizes'); a second build (the send
+            # after the dry run) finds the same kinds and comes to the same result.
+            nonlocal incidentals
             if not lines:
                 raise RuleViolation("Refused: give the invoice's lines.")
             if len(lines) > MAX_INVOICE_LINES:
@@ -2275,6 +2379,15 @@ class InventoryWriter:
                 raise RuleViolation("Refused: some lines don't match an item yet. " + " ".join(
                     f"Line {m.number}: {m.reason}" for m in unresolved[:10]) + " match_invoice_lines lists candidates.")
             invoice_day = iso_date(invoice_date, "invoice date") if invoice_date else None
+            size_extras: dict = {}
+            if incidentals and vendor_id is not None:
+                sized = []
+                for m in matches:
+                    size = (size_of(m.values[1]) if m.status == "new_variant" and len(m.values) > 1
+                            else size_of(fmt.text((m.item or {}).get("description"))) if m.item else None)
+                    sized.append((m.number, size, int(m.line.get("quantity") or 0)))
+                incidentals, size_extras, size_notes = allocate_size_upcharges(vendor_id, incidentals, sized, refuse=True)
+                warnings += size_notes
 
             # 1. The purchase order.
             if order_id is not None:
@@ -2431,6 +2544,8 @@ class InventoryWriter:
             units, total = 0, 0.0
             for m in matches:
                 qty, cost = costs[m.number]
+                if m.number in size_extras:  # the vendor's size upcharge is on this line's cost (not the item's default)
+                    cost = money(float(cost) + size_extras[m.number], f"line {m.number} cost with its size upcharge")
                 units += qty
                 total += qty * float(cost)
                 item_ref = item_refs[m.number]

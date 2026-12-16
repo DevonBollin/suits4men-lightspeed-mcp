@@ -1203,3 +1203,84 @@ def test_after_a_header_cost_change_every_line_is_rewritten_in_full(writer, read
     assert bodies["854.json"] == {"shipCost": "9.95"}
     assert bodies["12.json"] == {"price": "31.99", "shippingCost": "1.99", "shippingVendorCost": "1.99",
                                  "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}
+
+
+# ---- vendor size upcharges onto the large sizes' cost (Weyco "Large Size Charges", Devon 2026-12-16) ----------
+
+from lightspeed_mcp import writer as writer_module  # noqa: E402
+
+
+def test_size_of_reads_shoe_sizes_only():
+    assert writer_module.size_of("Stacy Adams Maddox Black 14 W") == 14.0
+    assert writer_module.size_of("Stacy Adams Vogel Black Multi 10.5 M") == 10.5
+    assert writer_module.size_of("15") == 15.0
+    assert writer_module.size_of("Caravelli Black 44R Slim") is None
+    assert writer_module.size_of("Wescott Shoe") is None
+
+
+def test_weyco_schedule_puts_the_charge_on_the_large_pairs():
+    entries = [{"label": "Freight", "amount": 26.75}, {"label": "Large Size Charges", "amount": 5.5}]
+    sized = [("a", 13.0, 1), ("b", 14.0, 1), ("c", 15.0, 1), ("d", 10.0, 6)]     # PO 868
+    out, extras, notes = writer_module.allocate_size_upcharges("89", entries, sized, refuse=True)
+    assert extras == {"b": 2.5, "c": 3.0} and out[1]["kind"] == "sizes" and out[0] == entries[0]
+    with pytest.raises(RuleViolation, match="come to 0.00"):                       # PO 897: only a 13
+        writer_module.allocate_size_upcharges("89", [{"label": "Large Size Charges", "amount": 2.5}],
+                                             [("a", 13.0, 1)], refuse=True)
+    out, extras, notes = writer_module.allocate_size_upcharges("89", [{"label": "Large Size Charges", "amount": 2.5}],
+                                                               [("a", 13.0, 1)], refuse=False)
+    assert extras == {} and out[0].get("kind") in (None, "") and "Left split evenly" in notes[0]
+    assert writer_module.allocate_size_upcharges("1", entries, sized, refuse=True) == (entries, {}, [])
+
+
+def test_a_sizes_charge_stays_out_of_shipping_and_is_marked_in_the_note():
+    ship, other, _, note = writer_module.incidental_totals([{"label": "Freight", "amount": 50.81},
+                                                            {"label": "Large Size Charges", "amount": 5, "kind": "sizes"}])
+    assert ship == "50.81" and other == "0.00"
+    assert note == "Incidentals: Freight 50.81 (shipping); Large Size Charges 5.00 (sizes)"
+
+
+def test_split_po_costs_moves_a_folded_size_charge_onto_the_large_pair(writer, reads, monkeypatch):
+    monkeypatch.setitem(writer_module.SIZE_UPCHARGES, "1", writer_module.SIZE_UPCHARGES["89"])
+    reads.data["Item"].append({"itemID": "9014", "description": "Stacy Adams Maddox Black 14 M", "customSku": "",
+                               "itemMatrixID": "0", "defaultVendorID": "1", "archived": "false", "defaultCost": "45"})
+    reads.data["Order"][2].update(shipCost="12.50", otherCost="0", shippingCostMethod="evenly", discountMethod="evenly",
+                                  stockInstructions="Incidentals: Freight 10.00 (shipping); Large Size Charges 2.50")
+    reads.data["OrderLine"][2].update(originalPrice="30", quantity="1", shippingCost="6.25", shippingVendorCost="6.25",
+                                      price="36.25")
+    reads.data["OrderLine"].append({"orderLineID": "20", "orderID": "854", "itemID": "9014", "quantity": "1",
+                                    "numReceived": "1", "checkedIn": "0", "originalPrice": "45", "price": "51.25",
+                                    "shippingCost": "6.25", "shippingVendorCost": "6.25"})
+    bodies = {r["path"].split("/")[-1]: r["body"] for r in writer.split_po_costs([854])["requests"]}
+    assert bodies["854.json"]["shipCost"] == "10.00"
+    assert bodies["854.json"]["stockInstructions"] == ("Incidentals: Freight 10.00 (shipping); "
+                                                       "Large Size Charges 2.50 (sizes)")
+    assert bodies["20.json"]["originalPrice"] == "47.50" and bodies["20.json"]["price"] == "52.50"   # 47.50 + 5
+    assert bodies["12.json"]["price"] == "35.00"                                                      # 30 + 5
+    reads.data["Order"][2].update(shipCost="10", stockInstructions=bodies["854.json"]["stockInstructions"])
+    reads.data["OrderLine"][-1].update(originalPrice="47.5", price="52.5", shippingCost="5", shippingVendorCost="5",
+                                       discountMoneyValue="0", discountMoneyVendorValue="0")
+    reads.data["OrderLine"][2].update(price="35", shippingCost="5", shippingVendorCost="5")
+    with pytest.raises((RuleViolation, WriteRefused), match="already carries its share"):   # moved only once
+        writer.split_po_costs([854])
+
+
+def test_intake_puts_the_size_charge_on_the_large_pairs_line(writer, reads, monkeypatch):
+    monkeypatch.setitem(writer_module.SIZE_UPCHARGES, "1", writer_module.SIZE_UPCHARGES["89"])
+    reads.data["Item"].append({"itemID": "9014", "description": "Stacy Adams Maddox Black 14 M", "customSku": "019014",
+                               "itemMatrixID": "0", "defaultVendorID": "1", "archived": "false", "defaultCost": "45",
+                               "ItemShops": {"ItemShop": [{"shopID": "1", "qoh": "0"}]}})
+    invoice = dict(vendor_id=1, invoice_number="INV-7100", invoice_date="2026-12-03", lines=[
+        {"item_id": 9014, "quantity": 1, "unit_cost": 45}, {"item_id": 1345, "quantity": 1, "unit_cost": 63.5}],
+        incidentals=[{"label": "Freight", "amount": 10}, {"label": "Large Size Charges", "amount": 2.5}])
+    result = writer.intake_invoice(**invoice)
+    lines = {b["itemID"]: b for b in (r["body"] for r in result["requests"]
+                                      if r["method"] == "POST" and r["path"].endswith("/OrderLine.json"))}
+    assert lines["9014"]["originalPrice"] == "47.50" and lines["9014"]["price"] == "52.50"
+    assert lines["1345"]["originalPrice"] == "63.50" and lines["1345"]["price"] == "68.50"
+    order = result["requests"][0]["body"]
+    assert order["shipCost"] == "10.00" and order["stockInstructions"].endswith("Large Size Charges 2.50 (sizes)")
+    item_costs = [r["body"].get("defaultCost") for r in result["requests"] if r["path"].endswith("/Item/9014.json")]
+    assert "47.50" not in item_costs                                   # the item's default cost stays the invoice's
+    with pytest.raises(RuleViolation, match="come to"):
+        writer.intake_invoice(**{**invoice, "invoice_number": "INV-7101",
+                                 "incidentals": [{"label": "Large Size Charges", "amount": 5}]})
