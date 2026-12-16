@@ -186,7 +186,8 @@ ITEM_INTAKE_COST = Route("PUT", re.compile(r"Item/\d+\.json"),
 ARCHIVE_ITEM = Route("DELETE", re.compile(r"Item/\d+\.json"), frozenset())
 NEW_ORDER_LINE = Route("POST", re.compile(r"OrderLine\.json"),
                        frozenset({"orderID", "itemID", "quantity", "price", "originalPrice", "numReceived",
-                                  "shippingCost", "discountMoneyValue"}))
+                                  "shippingCost", "shippingVendorCost", "discountMoneyValue",
+                                  "discountMoneyVendorValue"}))
 ORDER_LINE_RECEIVED = Route("PUT", re.compile(r"OrderLine/\d+\.json"), frozenset({"numReceived"}))
 # Lightspeed deletes a PO line for good (no archive). Only lines with nothing received, on unfinished POs.
 REMOVE_ORDER_LINE = Route("DELETE", re.compile(r"OrderLine/\d+\.json"), frozenset())
@@ -211,7 +212,8 @@ ORDER_HEADER = Route("PUT", re.compile(r"Order/\d+\.json"),
 # A line's quantity and unit cost. originalPrice = the invoice's unit cost; shippingCost and discountMoneyValue =
 # the line's per-unit share of the PO's shipping and discount; price = originalPrice + shippingCost - discount.
 # Lightspeed does not compute the shares for writes made through the API (seen 2026-12-16), so the plans send them.
-LINE_SPLIT_FIELDS = frozenset({"price", "shippingCost", "discountMoneyValue"})
+LINE_SPLIT_FIELDS = frozenset({"price", "shippingCost", "shippingVendorCost", "discountMoneyValue",
+                               "discountMoneyVendorValue"})
 ORDER_LINE_EDIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"),
                         frozenset({"quantity", "originalPrice"}) | LINE_SPLIT_FIELDS)
 # Intake: the same, plus what was received.

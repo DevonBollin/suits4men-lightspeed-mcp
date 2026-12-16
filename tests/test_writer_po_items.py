@@ -1102,13 +1102,13 @@ def test_split_po_costs_spreads_the_shipping_onto_unchecked_lines(writer, reads)
     result = writer.split_po_costs([853])
     bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
     assert bodies["853.json"] == {"shippingCostMethod": "evenly", "discountMethod": "evenly"}
-    assert bodies["10.json"] == {"price": "67.00", "shippingCost": "2"}   # 10 / 5 units
+    assert bodies["10.json"] == {"price": "67.00", "shippingCost": "2", "shippingVendorCost": "2"}   # 10 / 5 units
     assert "11.json" not in bodies and any("already have goods added" in w for w in result["warnings"])
 
 
 def test_split_po_costs_leaves_a_split_po_alone(writer, reads):
     reads.data["Order"][2].update(shipCost="5", shippingCostMethod="evenly", discountMethod="evenly")
-    reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
+    reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", shippingVendorCost="5", price="35")
     with pytest.raises((RuleViolation, WriteRefused), match="already carries its share"):
         writer.split_po_costs([854])
 
@@ -1117,4 +1117,4 @@ def test_changing_the_shipping_re_splits_the_lines(writer, reads):
     reads.data["Order"][2].update(shipCost="5", shippingCostMethod="evenly", discountMethod="evenly")
     reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
     result = writer.update_purchase_order(854, ship_cost=8)
-    assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8"}
+    assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8", "shippingVendorCost": "8"}

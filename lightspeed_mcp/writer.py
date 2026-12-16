@@ -314,16 +314,23 @@ def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[
                 for line, _, b in current) + sum(fmt.integer(r.body.get("quantity")) or 0 for r in posted)
     ship_share, discount_share = po_unit_shares(order, units)
 
+    # The web app also fills the vendor-currency copies (PO 948: shippingVendorCost = shippingCost). The store
+    # buys in USD at rate 1; another rate is refused rather than guessed.
+    rate = fmt.number(order.get("vendorCurrencyRate")) or 1.0
+    if abs(rate - 1.0) > 1e-9:
+        raise RuleViolation(f"Refused: this PO's vendor currency rate is {rate}, not 1; split it in Lightspeed.")
+
     def targets(original: float) -> dict:
-        out = {"price": price_text(original + ship_share - discount_share), "shippingCost": unit_text(ship_share)}
+        out = {"price": price_text(original + ship_share - discount_share), "shippingCost": unit_text(ship_share),
+               "shippingVendorCost": unit_text(ship_share)}
         if discount_share:
-            out["discountMoneyValue"] = unit_text(discount_share)
+            out["discountMoneyValue"] = out["discountMoneyVendorValue"] = unit_text(discount_share)
         return out
 
     for r in posted:
         want = targets(line_original({}, r.body) or 0.0)
         if not ship_share:
-            del want["shippingCost"]
+            del want["shippingCost"], want["shippingVendorCost"]
         r.body.update(want)
     skipped = 0
     for line, path, body in current:
@@ -332,8 +339,9 @@ def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[
             warnings.append(f"PO line {line.get('orderLineID')} has no cost; its share is not set.")
             continue
         want = targets(original)
-        if not discount_share and (fmt.number(line.get("discountMoneyValue")) or 0):
-            want["discountMoneyValue"] = "0"
+        if not discount_share and ((fmt.number(line.get("discountMoneyValue")) or 0)
+                                   or (fmt.number(line.get("discountMoneyVendorValue")) or 0)):
+            want["discountMoneyValue"] = want["discountMoneyVendorValue"] = "0"
         # Only what differs from the line as it is; a price the plan already sets is always replaced by the full one.
         have = {k: fmt.number(line.get(k)) or 0.0 for k in want}
         want = {k: v for k, v in want.items() if abs(float(v) - have[k]) >= 0.00001 or k in body}
