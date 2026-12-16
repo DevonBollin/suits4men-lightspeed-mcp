@@ -1161,7 +1161,7 @@ def test_split_po_costs_folds_other_costs_into_shipping_and_discount(writer, rea
     result = writer.split_po_costs([854])
     bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
     assert bodies["854.json"] == {"shipCost": "18.00", "otherCost": "0.00", "discountIsPercent": "false",
-                                  "discountMoneyValue": "0.04"}
+                                  "discountMoneyValue": "0.04", "discount": "0.04"}
     assert bodies["12.json"] == {"price": "47.96", "shippingCost": "18", "shippingVendorCost": "18",
                                  "discountMoneyValue": "0.04", "discountMoneyVendorValue": "0.04"}
 
@@ -1171,3 +1171,15 @@ def test_other_without_a_breakdown_folds_by_its_sign(writer, reads):
     reads.data["OrderLine"][2].update(originalPrice="30")
     bodies = {r["path"].split("/")[-1]: r["body"] for r in writer.split_po_costs([854])["requests"]}
     assert bodies["854.json"] == {"shipCost": "24.35", "otherCost": "0.00"}
+
+
+def test_a_folded_po_whose_discount_did_not_save_gets_it_in_the_discount_field(writer, reads):
+    # PO 1061, 2026-12-16: Other folded, lines carry the share, but the header kept discountMoneyValue 0.
+    reads.data["Order"][2].update(shipCost="76.1", otherCost="0", shippingCostMethod="evenly", discountMethod="evenly",
+                                  discountIsPercent="false", discountMoneyValue="0",
+                                  stockInstructions="Incidentals: Freight 76.10 (shipping); Rounding (averaged line costs) -0.03")
+    reads.data["OrderLine"][2].update(quantity="23", originalPrice="30", shippingCost="3.3087", shippingVendorCost="3.3087",
+                                      discountMoneyValue="0.0013", discountMoneyVendorValue="0.0013", price="33.30739")
+    result = writer.split_po_costs([854])
+    assert [r["body"] for r in result["requests"]] == [{"discountIsPercent": "false", "discountMoneyValue": "0.03",
+                                                       "discount": "0.03"}]

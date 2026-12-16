@@ -199,7 +199,8 @@ NEW_BRAND = Route("POST", re.compile(r"Manufacturer\.json"), frozenset({"name"})
 # A new, empty purchase order (lines are added separately; the docs don't allow lines in this POST).
 NEW_ORDER = Route("POST", re.compile(r"Order\.json"),
                   frozenset({"vendorID", "shopID", "refNum", "shipCost", "otherCost", "stockInstructions",
-                             "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue"}))
+                             "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue",
+                                "discount"}))
 # A PO's own fields. orderedDate moves it to Ordered, receivedDate to Check In. stockInstructions (the
 # note for receiving staff) holds the breakdown of the document's incidentals. Never `complete`
 # or `archived`: finishing a PO stays a click in Lightspeed, after Add Received To Inventory.
@@ -208,7 +209,8 @@ NEW_ORDER = Route("POST", re.compile(r"Order\.json"),
 # (evenly, Devon 2026-12-16), whose amount is a money value (discountIsPercent false, discountMoneyValue).
 ORDER_HEADER = Route("PUT", re.compile(r"Order/\d+\.json"),
                      frozenset({"refNum", "shipCost", "otherCost", "stockInstructions", "orderedDate", "receivedDate",
-                                "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue"}))
+                                "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue",
+                                "discount"}))
 # A line's quantity and unit cost. originalPrice = the invoice's unit cost; shippingCost and discountMoneyValue =
 # the line's per-unit share of the PO's shipping and discount; price = originalPrice + shippingCost - discount.
 # Lightspeed does not compute the shares for writes made through the API (seen 2026-12-16), so the plans send them.

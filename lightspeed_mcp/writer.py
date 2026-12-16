@@ -276,6 +276,13 @@ def fold_other_costs(order: dict) -> dict:
     (positive charges) and the Discount (negative ones), by its breakdown where it has one. {} when Other is 0."""
     other = fmt.number(order.get("otherCost")) or 0.0
     if abs(other) < 0.005:
+        # Other already folded: the Discount must equal the breakdown's credits and discounts. (A PUT of
+        # discountMoneyValue alone was not stored on 2026-12-16, PO 1061; Lightspeed takes the amount in `discount`.)
+        entries = note_entries(order)
+        owed = round(sum(-a for _, a, k in entries if a < 0 and k in ("other", "discount")), 2)
+        current = 0.0 if fmt.text(order.get("discountIsPercent")) == "true" else (fmt.number(order.get("discountMoneyValue")) or 0)
+        if owed > 0 and abs(owed - current) > 0.004:
+            return {"discountIsPercent": "false", "discountMoneyValue": f"{owed:.2f}", "discount": f"{owed:.2f}"}
         return {}
     entries = [a for _, a, k in note_entries(order) if k == "other"]
     if entries and abs(sum(entries) - other) < 0.005:
@@ -285,7 +292,8 @@ def fold_other_costs(order: dict) -> dict:
     fields = {"shipCost": f"{round((fmt.number(order.get('shipCost')) or 0) + positive, 2):.2f}", "otherCost": "0.00"}
     if negative:
         current = 0.0 if fmt.text(order.get("discountIsPercent")) == "true" else (fmt.number(order.get("discountMoneyValue")) or 0)
-        fields.update(discountIsPercent="false", discountMoneyValue=f"{round(current + negative, 2):.2f}")
+        amount = f"{round(current + negative, 2):.2f}"
+        fields.update(discountIsPercent="false", discountMoneyValue=amount, discount=amount)
     return fields
 
 
@@ -1820,7 +1828,7 @@ class InventoryWriter:
             # The incidentals replace the breakdown, so a discount no longer on it is cleared too.
             current_discount = 0.0 if order is None else (fmt.number(order.get("discountMoneyValue")) or 0)
             if float(discount_text) or current_discount:
-                fields.update({"discountIsPercent": "false", "discountMoneyValue": discount_text})
+                fields.update({"discountIsPercent": "false", "discountMoneyValue": discount_text, "discount": discount_text})
         else:
             # Every cost is split onto the items: positive other costs go to Shipping, negative ones to the
             # Discount, and Other stays 0 (see incidental_totals).
@@ -1837,7 +1845,8 @@ class InventoryWriter:
                 fields["otherCost"] = "0.00"
                 current_discount = 0.0 if order is None else (fmt.number(order.get("discountMoneyValue")) or 0)
                 if other < 0 or (other_cost is not None and current_discount):
-                    fields.update({"discountIsPercent": "false", "discountMoneyValue": f"{round(max(-other, 0.0), 2):.2f}"})
+                    amount = f"{round(max(-other, 0.0), 2):.2f}"
+                    fields.update({"discountIsPercent": "false", "discountMoneyValue": amount, "discount": amount})
         if order is None:
             parts = [f"shipping {fields['shipCost']}", f"other costs {fields['otherCost']}"]
             if "discountMoneyValue" in fields:
@@ -1853,7 +1862,8 @@ class InventoryWriter:
             if abs(float(fields["discountMoneyValue"]) - before) > 0.001 or fmt.text(order.get("discountIsPercent")) == "true":
                 if fmt.number(order.get("discountPercentValue")):
                     raise RuleViolation("Refused: this PO has a percentage discount set in Lightspeed; change it there.")
-                changed.update(discountIsPercent="false", discountMoneyValue=fields["discountMoneyValue"])
+                changed.update(discountIsPercent="false", discountMoneyValue=fields["discountMoneyValue"],
+                               discount=fields["discountMoneyValue"])
                 parts.append(f"discount {before:.2f} -> {fields['discountMoneyValue']}")
         if "stockInstructions" in fields and fields["stockInstructions"] != (fmt.text(order.get("stockInstructions")) or ""):
             changed["stockInstructions"] = fields["stockInstructions"]
@@ -2048,7 +2058,8 @@ class InventoryWriter:
                     label = f"PO {oid}: " + ", ".join(
                         ([f"other costs {fmt.number(order.get('otherCost')) or 0:.2f} moved into shipping "
                           f"{header['shipCost']}" + (f" / discount {header['discountMoneyValue']}"
-                                                     if "discountMoneyValue" in header else "")] if folded else [])
+                                                     if "discountMoneyValue" in header else "")] if "shipCost" in folded else [])
+                        + ([f"discount set to {header['discountMoneyValue']}"] if folded and "shipCost" not in folded else [])
                         + (["split evenly by quantity"] if {"shippingCostMethod", "discountMethod"} & set(header) else []))
                     these.append(PlannedRequest(label, "PUT", f"Order/{oid}.json", header))
                 po_warnings: list[str] = []
@@ -2064,7 +2075,8 @@ class InventoryWriter:
                              f"{fmt.number(order.get('shipCost')) or 0:.2f} = {unit_text(ship_share)}/unit"
                              + (f", discount {unit_text(discount_share)}/unit" if discount_share else "")
                              + f", {sum(1 for r in these if r.path.startswith('OrderLine/'))} line(s)"
-                             + (f", other {fmt.number(order.get('otherCost')) or 0:.2f} folded in" if folded else "")
+                             + (f", other {fmt.number(order.get('otherCost')) or 0:.2f} folded in" if "shipCost" in folded else "")
+                             + (f", discount set to {folded['discountMoneyValue']}" if folded and "shipCost" not in folded else "")
                              + (", split set to evenly" if {"shippingCostMethod", "discountMethod"} & set(header) else ""))
                 requests += these
             if not requests:
