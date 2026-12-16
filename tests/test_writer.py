@@ -158,11 +158,11 @@ class CannedReads:
             wanted = params["ItemVendorNums.value"].lower()  # case-insensitive, like Lightspeed's
             rows = [r for r in rows if any((v.get("value") or "").lower() == wanted for v in
                                            as_list((r.get("ItemVendorNums") or {}).get("ItemVendorNum")))]
-        for field in ("itemMatrixID", "customSku", "orderID", "defaultVendorID", "manufacturerID", "categoryID",
+        for field in ("itemMatrixID", "customSku", "defaultVendorID", "manufacturerID", "categoryID",
                       "complete", "inventoryCountID", "upc"):
             if field in params:
                 rows = [r for r in rows if r.get(field) == params[field]]
-        for field in ("itemID", "vendorID"):
+        for field in ("itemID", "vendorID", "orderID"):
             if field in params:
                 rows = [r for r in rows if r.get(field) in ids_in(params[field])]
         return copy.deepcopy(rows), False

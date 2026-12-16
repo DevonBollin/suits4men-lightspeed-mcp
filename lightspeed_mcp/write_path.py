@@ -185,7 +185,8 @@ ITEM_INTAKE_COST = Route("PUT", re.compile(r"Item/\d+\.json"),
 # Lightspeed archives an item on DELETE (items are never really deleted). Items only, never a matrix.
 ARCHIVE_ITEM = Route("DELETE", re.compile(r"Item/\d+\.json"), frozenset())
 NEW_ORDER_LINE = Route("POST", re.compile(r"OrderLine\.json"),
-                       frozenset({"orderID", "itemID", "quantity", "price", "originalPrice", "numReceived"}))
+                       frozenset({"orderID", "itemID", "quantity", "price", "originalPrice", "numReceived",
+                                  "shippingCost", "discountMoneyValue"}))
 ORDER_LINE_RECEIVED = Route("PUT", re.compile(r"OrderLine/\d+\.json"), frozenset({"numReceived"}))
 # Lightspeed deletes a PO line for good (no archive). Only lines with nothing received, on unfinished POs.
 REMOVE_ORDER_LINE = Route("DELETE", re.compile(r"OrderLine/\d+\.json"), frozenset())
@@ -207,12 +208,17 @@ NEW_ORDER = Route("POST", re.compile(r"Order\.json"),
 ORDER_HEADER = Route("PUT", re.compile(r"Order/\d+\.json"),
                      frozenset({"refNum", "shipCost", "otherCost", "stockInstructions", "orderedDate", "receivedDate",
                                 "shippingCostMethod", "discountMethod", "discountIsPercent", "discountMoneyValue"}))
-# A line's quantity and unit cost (price = originalPrice = the invoice's unit cost; Lightspeed
-# spreads shipping into price later, by the PO's own setting).
-ORDER_LINE_EDIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), frozenset({"quantity", "price", "originalPrice"}))
+# A line's quantity and unit cost. originalPrice = the invoice's unit cost; shippingCost and discountMoneyValue =
+# the line's per-unit share of the PO's shipping and discount; price = originalPrice + shippingCost - discount.
+# Lightspeed does not compute the shares for writes made through the API (seen 2026-12-16), so the plans send them.
+LINE_SPLIT_FIELDS = frozenset({"price", "shippingCost", "discountMoneyValue"})
+ORDER_LINE_EDIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"),
+                        frozenset({"quantity", "originalPrice"}) | LINE_SPLIT_FIELDS)
 # Intake: the same, plus what was received.
 ORDER_LINE_INTAKE = Route("PUT", re.compile(r"OrderLine/\d+\.json"),
-                          frozenset({"quantity", "price", "originalPrice", "numReceived"}))
+                          frozenset({"quantity", "originalPrice", "numReceived"}) | LINE_SPLIT_FIELDS)
+# A line's share of the shipping and discount only.
+ORDER_LINE_SPLIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), LINE_SPLIT_FIELDS)
 
 # Tool name -> the kinds of request it may send. Nothing else can be written.
 WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
@@ -221,7 +227,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     # Many new variants from a file, one approval: each call is sent (and logged) as add_matrix_variants.
     "add_variants_from_file": (NEW_MATRIX_ITEM,),
     "update_item_fields": (ITEM_SKU_COST_DESCRIPTION,),
-    "add_po_lines": (NEW_ORDER_LINE,),
+    "add_po_lines": (NEW_ORDER_LINE, ORDER_LINE_SPLIT),
     "receive_po_lines": (ORDER_LINE_RECEIVED,),
     "move_items_into_matrix": (ITEM_INTO_MATRIX,),
     "rename_matrix_items": (ITEM_DESCRIPTION,),
@@ -229,8 +235,10 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "archive_item": (ARCHIVE_ITEM,),
     "create_items": (NEW_STANDALONE_ITEM,),
     "create_purchase_order": (NEW_ORDER,),
-    "remove_po_lines": (REMOVE_ORDER_LINE,),
-    "update_purchase_order": (ORDER_HEADER,),
+    "remove_po_lines": (REMOVE_ORDER_LINE, ORDER_LINE_SPLIT),
+    "update_purchase_order": (ORDER_HEADER, ORDER_LINE_SPLIT),
+    # Every line's share of its PO's shipping and discount, and the PO's split set to evenly.
+    "split_po_costs": (ORDER_HEADER, ORDER_LINE_SPLIT),
     "update_po_lines": (ORDER_LINE_EDIT,),
     "set_vendor_numbers": (ITEM_VENDOR_NUMBERS,),
     # One invoice or packing slip, approved once: a PO (new or existing), new items, vendor

@@ -817,6 +817,21 @@ class PoLineEdit(BaseModel):
 
 
 @write_tool
+def split_po_costs(
+    order_ids: Annotated[list[int], Field(description="Unfinished purchase orders (at most 60 per call).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Spread each PO's shipping and discount onto its lines, evenly by quantity, the way Lightspeed's own
+    'Split evenly based on item quantity' does when it is switched on in the web app: each line's cost on
+    the PO becomes its unit cost plus shipping / total units, less discount / total units, and the PO's
+    split settings become evenly. Needed because Lightspeed does not compute the shares for POs and lines
+    written through the API. Lines with goods already added to inventory are left as they are. Every other
+    PO tool (intake, add/update/remove lines, update_purchase_order) now writes the shares itself."""
+    return run(lambda w: w.split_po_costs(order_ids, dry_run, confirm_code), writer)
+
+
+@write_tool
 def update_po_lines(
     order_id: Annotated[int, Field(description="An unfinished purchase order.")],
     lines: Annotated[list[PoLineEdit], Field(description="Lines and their new quantity and/or unit cost.")],

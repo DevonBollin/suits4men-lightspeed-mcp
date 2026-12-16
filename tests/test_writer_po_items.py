@@ -1075,3 +1075,46 @@ def test_update_po_discount_split(writer, reads):
     assert sum("already added to inventory" in w for w in result["warnings"]) == 1
     with pytest.raises((RuleViolation, WriteRefused), match="discount_split must be one of"):
         writer.update_purchase_order(853, discount_split="by cost")
+
+
+# ---- shipping and discount on the lines (Lightspeed doesn't compute them for API writes, 2026-12-16) ----------
+
+
+def test_a_new_pos_lines_carry_their_share_of_the_shipping(writer):
+    result = writer.intake_invoice(**INVOICE)                    # 2 + 1 + 6 = 9 units, shipping 40
+    lines = [r["body"] for r in result["requests"] if r["method"] == "POST" and r["path"].endswith("/OrderLine.json")]
+    assert [(b["originalPrice"], b["shippingCost"], b["price"]) for b in lines] == [
+        ("63.50", "4.44444", "67.94444"), ("63.50", "4.44444", "67.94444"), ("8.00", "4.44444", "12.44444")]
+
+
+def test_a_discount_comes_off_every_line_evenly(writer):
+    invoice = {**INVOICE, "ship_cost": None, "incidentals": [{"label": "Freight", "amount": 18},
+                                                             {"label": "Discount", "amount": -9}]}
+    result = writer.intake_invoice(**invoice)
+    lines = [r["body"] for r in result["requests"] if r["method"] == "POST" and r["path"].endswith("/OrderLine.json")]
+    assert {(b["shippingCost"], b["discountMoneyValue"], b["price"]) for b in lines} == {
+        ("2", "1", "64.50"), ("2", "1", "9.00")}
+
+
+def test_split_po_costs_spreads_the_shipping_onto_unchecked_lines(writer, reads):
+    reads.data["Order"][0].update(shipCost="10", shippingCostMethod="total", discountMethod="total")
+    reads.data["OrderLine"][0].update(originalPrice="65")      # line 10: 3 units; line 11: 2 units, checked in
+    result = writer.split_po_costs([853])
+    bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
+    assert bodies["853.json"] == {"shippingCostMethod": "evenly", "discountMethod": "evenly"}
+    assert bodies["10.json"] == {"price": "67.00", "shippingCost": "2"}   # 10 / 5 units
+    assert "11.json" not in bodies and any("already have goods added" in w for w in result["warnings"])
+
+
+def test_split_po_costs_leaves_a_split_po_alone(writer, reads):
+    reads.data["Order"][2].update(shipCost="5", shippingCostMethod="evenly", discountMethod="evenly")
+    reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
+    with pytest.raises((RuleViolation, WriteRefused), match="already carries its share"):
+        writer.split_po_costs([854])
+
+
+def test_changing_the_shipping_re_splits_the_lines(writer, reads):
+    reads.data["Order"][2].update(shipCost="5", shippingCostMethod="evenly", discountMethod="evenly")
+    reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
+    result = writer.update_purchase_order(854, ship_cost=8)
+    assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8"}

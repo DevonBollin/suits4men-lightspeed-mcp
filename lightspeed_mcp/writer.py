@@ -121,6 +121,7 @@ class Plan:
     # archiving). They are part of the confirm code, so a change since the dry run is caught.
     basis: dict | None = None
     max_requests: int = 100  # an invoice intake may need more (a PO, items, lines, dates)
+    shown_requests: int | None = None  # a dry run of a long plan shows only this many request bodies
 
     def confirm_code(self) -> str:
         """A short fingerprint of the exact requests (and basis). Any change to either changes it."""
@@ -244,6 +245,112 @@ def with_incidentals_note(current: str | None, note: str) -> str:
         raise RuleViolation(f"Refused: the PO's instructions with the incidentals would be {len(text)} characters; "
                             f"keep it under {MAX_INSTRUCTIONS_LENGTH} (shorter labels).")
     return text
+
+
+# ---- shipping and discount on PO lines ----------------------------------------------------------------------
+# Lightspeed does not spread a PO's shipping or discount onto its lines by itself when the PO or its lines are
+# written through the API: the web app does it (each line's shippingCost / discountMoneyValue per unit, and its
+# price = originalPrice + shippingCost - discount) only when someone changes the split there (seen 2026-12-16:
+# POs entered through the API showed the plain invoice cost until the split was switched off and on again; the
+# switched POs 935 and 948 then had shippingCost = shipCost / total units on every line). So every plan that
+# changes a PO's lines, quantities, shipping, discount or split ends by writing each line's share itself.
+
+def unit_text(value: float) -> str:
+    """A per-unit amount as Lightspeed stores it (up to 5 decimals, no trailing zeros), e.g. 2.588."""
+    text = f"{round(value, 5):.5f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def price_text(value: float) -> str:
+    """A line's cost on the PO: 2 decimals when that is exact (63.50), else up to 5 (23.088)."""
+    return f"{value:.2f}" if abs(round(value, 2) - round(value, 5)) < 1e-9 else unit_text(value)
+
+
+def line_original(line: dict, body: dict | None = None) -> float | None:
+    """A PO line's unit cost before shipping and discount: the body's or the line's originalPrice, else its
+    price less the shares it already carries."""
+    body = body or {}
+    for source in (body, line):
+        value = fmt.number(source.get("originalPrice"))
+        if value is not None:
+            return value
+    price = fmt.number(body.get("price") if "price" in body else line.get("price"))
+    if price is None:
+        return None
+    return price - (fmt.number(line.get("shippingCost")) or 0) + (fmt.number(line.get("discountMoneyValue")) or 0)
+
+
+def po_unit_shares(order: dict, total_units: int) -> tuple[float, float]:
+    """Each unit's share of the PO's shipping and of its money discount, by the PO's own split settings."""
+    if total_units <= 0:
+        return 0.0, 0.0
+    ship = fmt.number(order.get("shipCost")) or 0.0
+    ship_share = ship / total_units if (fmt.text(order.get("shippingCostMethod")) or "").lower() == "evenly" else 0.0
+    discount = 0.0
+    if fmt.text(order.get("discountIsPercent")) == "false":
+        discount = fmt.number(order.get("discountMoneyValue")) or 0.0
+    discount_share = (discount / total_units
+                      if (fmt.text(order.get("discountMethod")) or "").lower() == "evenly" else 0.0)
+    return ship_share, discount_share
+
+
+def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[dict], warnings: list[str],
+                     order_ref: str) -> None:
+    """Give every line of the PO, as it will be after `requests`, its share of the shipping and discount: new
+    lines (POST bodies of this PO) get it in their body; existing lines in their PUT, or in a new PUT. `order`
+    is the PO's header as it will be after the plan. Lines with goods already checked in are left as they are."""
+    posted = [r for r in requests if r.method == "POST" and r.path == "OrderLine.json"
+              and str((r.body or {}).get("orderID")) == str(order_ref)]
+    puts = {r.path: r for r in requests if r.method == "PUT" and r.path.startswith("OrderLine/")}
+    deleted = {r.path for r in requests if r.method == "DELETE" and r.path.startswith("OrderLine/")}
+    current = []
+    for line in lines:
+        path = f"OrderLine/{line.get('orderLineID')}.json"
+        if path in deleted:
+            continue
+        body = (puts.get(path).body if path in puts else {}) or {}
+        current.append((line, path, body))
+    units = sum(fmt.integer(b.get("quantity") if "quantity" in b else line.get("quantity")) or 0
+                for line, _, b in current) + sum(fmt.integer(r.body.get("quantity")) or 0 for r in posted)
+    ship_share, discount_share = po_unit_shares(order, units)
+
+    def targets(original: float) -> dict:
+        out = {"price": price_text(original + ship_share - discount_share), "shippingCost": unit_text(ship_share)}
+        if discount_share:
+            out["discountMoneyValue"] = unit_text(discount_share)
+        return out
+
+    for r in posted:
+        want = targets(line_original({}, r.body) or 0.0)
+        if not ship_share:
+            del want["shippingCost"]
+        r.body.update(want)
+    skipped = 0
+    for line, path, body in current:
+        original = line_original(line, body)
+        if original is None:
+            warnings.append(f"PO line {line.get('orderLineID')} has no cost; its share is not set.")
+            continue
+        want = targets(original)
+        if not discount_share and (fmt.number(line.get("discountMoneyValue")) or 0):
+            want["discountMoneyValue"] = "0"
+        # Only what differs from the line as it is; a price the plan already sets is always replaced by the full one.
+        have = {k: fmt.number(line.get(k)) or 0.0 for k in want}
+        want = {k: v for k, v in want.items() if abs(float(v) - have[k]) >= 0.00001 or k in body}
+        if not want:
+            continue
+        if fmt.integer(line.get("checkedIn")) or 0:
+            skipped += 1
+            continue
+        if path in puts:
+            puts[path].body.update(want)
+        else:
+            requests.append(PlannedRequest(f"PO line {line.get('orderLineID')}: shipping {unit_text(ship_share)}"
+                                           + (f", discount {unit_text(discount_share)}" if discount_share else "")
+                                           + f" per unit -> cost {want.get('price', line.get('price'))}",
+                                           "PUT", path, want))
+    if skipped:
+        warnings.append(f"{skipped} line(s) already have goods added to inventory; their cost is left as it is.")
 
 
 def default_price(amount: str) -> dict:
@@ -401,7 +508,10 @@ class InventoryWriter:
             "after": plan.after,
             "request_count": len(plan.requests),
             "requests": [{"does": r.label, "method": r.method, "path": self.writes.full_path(r.path), "body": r.body}
-                         for r in plan.requests],
+                         for r in plan.requests[:plan.shown_requests]],
+            "requests_not_shown": (len(plan.requests) - plan.shown_requests
+                                   if plan.shown_requests is not None and len(plan.requests) > plan.shown_requests
+                                   else None),
             "confirm_code": code,
             "writes_enabled": writes_on,
             "how_to_apply": how,
@@ -1177,9 +1287,12 @@ class InventoryWriter:
                 requests.append(PlannedRequest(f"add {qty} x {item_label(item)} at {unit_cost}", "POST", "OrderLine.json", body))
 
             vendor = self._vendor_name(vendor_id)
-            summary = (f"Add {len(requests)} line(s), {units} unit(s), {total:.2f} at cost, to purchase order {order_id} "
+            added = len(requests)
+            split_onto_lines(requests, order, self._order_lines(order_id), warnings, str(int(order_id)))
+            summary = (f"Add {added} line(s), {units} unit(s), {total:.2f} at cost, to purchase order {order_id} "
                        f"(vendor '{vendor}', ref {fmt.text(order.get('refNum')) or '-'}). Nothing is received and stock "
-                       "does not change. Item costs and prices are not changed.")
+                       "does not change. Item costs and prices are not changed. Each line's cost on the PO includes its "
+                       "share of the shipping and discount.")
             return Plan("add_po_lines", summary, requests, warnings)
 
         return self._run("add_po_lines", dry_run, confirm_code, build)
@@ -1682,7 +1795,7 @@ class InventoryWriter:
             wanted = [str(int(i)) for i in order_line_ids]
             if len(set(wanted)) != len(wanted):
                 raise RuleViolation("Refused: the same PO line is listed twice.")
-            self._open_order(order_id)
+            order = self._open_order(order_id)
             lines = {str(line.get("orderLineID")): line for line in self._order_lines(order_id)}
             items = self._items_by_id([str(lines[w].get("itemID")) for w in wanted if w in lines])
             requests = []
@@ -1701,6 +1814,7 @@ class InventoryWriter:
                                                f"{item_label(item)} at {line.get('price')}", "DELETE",
                                                f"OrderLine/{line_id}.json", None, before=before))
             warnings = ["Lightspeed deletes PO lines for good; each line's values are saved in the write log."]
+            split_onto_lines(requests, order, list(lines.values()), warnings, str(int(order_id)))
             if len(wanted) == len(lines):
                 warnings.append(f"This removes every line; purchase order {order_id} would be left empty.")
             summary = (f"Remove {len(requests)} line(s) with nothing received from purchase order {order_id}. The "
@@ -1769,19 +1883,89 @@ class InventoryWriter:
             if "receivedDate" in body:
                 warnings.append("A received date puts the PO in Check In. Stock still changes only when someone "
                                 "clicks Add Received To Inventory on it in Lightspeed.")
-            summary = (f"Change purchase order {order_id}: " + "; ".join(changes) + ". Its lines are not touched, and it "
-                       "is not marked finished (that stays a click in Lightspeed).")
-            return Plan("update_purchase_order", summary,
-                        [PlannedRequest(f"update PO {order_id}", "PUT", f"Order/{int(order_id)}.json", body)], warnings)
+            requests = [PlannedRequest(f"update PO {order_id}", "PUT", f"Order/{int(order_id)}.json", body)]
+            split_onto_lines(requests, {**order, **body}, self._order_lines(order_id), warnings, str(int(order_id)))
+            summary = (f"Change purchase order {order_id}: " + "; ".join(changes) + ". "
+                       + (f"{len(requests) - 1} line(s) get their new share of the shipping and discount. "
+                          if len(requests) > 1 else "")
+                       + "It is not marked finished (that stays a click in Lightspeed).")
+            return Plan("update_purchase_order", summary, requests, warnings, max_requests=1 + MAX_REQUESTS_PER_CALL * 3)
 
         return self._run("update_purchase_order", dry_run, confirm_code, build)
+
+    MAX_SPLIT_ORDERS = 60
+
+    def split_po_costs(self, order_ids: list[int], dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Every line of these unfinished POs gets its per-unit share of the PO's shipping and discount (split evenly
+        by quantity), and each PO's shipping and discount split is set to evenly."""
+        def build() -> Plan:
+            ids = [str(int(i)) for i in order_ids or []]
+            if not ids:
+                raise RuleViolation("Refused: give at least one order_id.")
+            if len(set(ids)) != len(ids):
+                raise RuleViolation("Refused: the same purchase order is listed twice.")
+            if len(ids) > self.MAX_SPLIT_ORDERS:
+                raise RuleViolation(f"Refused: {len(ids)} purchase orders; the limit is {self.MAX_SPLIT_ORDERS} per call.")
+            orders, _ = self.client.get_all("Order.json", {"orderID": "IN,[" + ",".join(ids) + "]", "archived": "true"})
+            by_id = {str(o.get("orderID")): o for o in orders}
+            lines_by_order: dict[str, list[dict]] = {}
+            rows, _ = self.client.get_all("OrderLine.json", {"orderID": "IN,[" + ",".join(ids) + "]"})
+            for line in rows:
+                lines_by_order.setdefault(str(line.get("orderID")), []).append(line)
+            requests: list[PlannedRequest] = []
+            warnings: list[str] = []
+            table, untouched = [], []
+            for oid in ids:
+                order = by_id.get(oid)
+                if order is None:
+                    raise RuleViolation(f"Refused: purchase order {oid} was not found.")
+                if fmt.flag(order.get("archived")) or fmt.flag(order.get("complete")):
+                    raise RuleViolation(f"Refused: purchase order {oid} is finished or archived.")
+                header = {}
+                if (fmt.text(order.get("shippingCostMethod")) or "").lower() != self.DEFAULT_SHIPPING_SPLIT:
+                    header["shippingCostMethod"] = self.DEFAULT_SHIPPING_SPLIT
+                if (fmt.text(order.get("discountMethod")) or "").lower() != self.DEFAULT_DISCOUNT_SPLIT:
+                    header["discountMethod"] = self.DEFAULT_DISCOUNT_SPLIT
+                if fmt.text(order.get("discountIsPercent")) == "true" and fmt.number(order.get("discountPercentValue")):
+                    warnings.append(f"PO {oid} has a percentage discount; set it as a money amount to split it.")
+                these: list[PlannedRequest] = []
+                if header:
+                    these.append(PlannedRequest(f"PO {oid}: shipping and discount split evenly by quantity", "PUT",
+                                                f"Order/{oid}.json", header))
+                po_warnings: list[str] = []
+                lines = lines_by_order.get(oid, [])
+                split_onto_lines(these, {**order, **header}, lines, po_warnings, oid)
+                warnings += [f"PO {oid}: {w}" for w in po_warnings]
+                if not these:
+                    untouched.append(oid)
+                    continue
+                units = sum(fmt.integer(line.get("quantity")) or 0 for line in lines)
+                ship_share, discount_share = po_unit_shares({**order, **header}, units)
+                table.append(f"PO {oid} ({fmt.text(order.get('refNum')) or '-'}): {units} unit(s), shipping "
+                             f"{fmt.number(order.get('shipCost')) or 0:.2f} = {unit_text(ship_share)}/unit"
+                             + (f", discount {unit_text(discount_share)}/unit" if discount_share else "")
+                             + f", {sum(1 for r in these if r.path.startswith('OrderLine/'))} line(s)"
+                             + (", split set to evenly" if header else ""))
+                requests += these
+            if not requests:
+                raise RuleViolation("Refused: nothing to change: every line of these POs already carries its share.")
+            summary = (f"Split shipping and discount evenly by quantity onto the lines of {len(table)} purchase "
+                       f"order(s): each line's cost on the PO becomes its unit cost plus its share of the shipping, less "
+                       f"its share of the discount. Unit costs, quantities, items and stock are not touched. "
+                       + " | ".join(table)
+                       + (f" | Already split, unchanged: {', '.join(untouched)}." if untouched else ""))
+            return Plan("split_po_costs", summary, requests, warnings,
+                        after="Stock and item costs change only when Add Received To Inventory is clicked on each PO.",
+                        max_requests=3000, shown_requests=12)
+
+        return self._run("split_po_costs", dry_run, confirm_code, build)
 
     def update_po_lines(self, order_id: int, lines: list[dict], dry_run: bool = True,
                         confirm_code: str | None = None) -> dict:
         def build() -> Plan:
             if not lines:
                 raise RuleViolation("Refused: give at least one line.")
-            self._open_order(order_id)
+            order = self._open_order(order_id)
             on_po = {str(line.get("orderLineID")): line for line in self._order_lines(order_id)}
             wanted = [str(int(entry.get("order_line_id"))) for entry in lines]
             if len(set(wanted)) != len(wanted):
@@ -1818,10 +2002,14 @@ class InventoryWriter:
                                                    f"OrderLine/{line_id}.json", body))
             if not requests:
                 raise RuleViolation("Refused: nothing to change on these lines.")
-            summary = (f"Change {len(requests)} line(s) of purchase order {order_id}: quantities ordered and/or unit "
-                       "costs only. Received quantities, items and stock are not touched. Shipping is spread onto the "
-                       "lines by the PO's own setting.")
-            return Plan("update_po_lines", summary, requests)
+            changed = len(requests)
+            warnings: list[str] = []
+            split_onto_lines(requests, order, list(on_po.values()), warnings, str(int(order_id)))
+            summary = (f"Change {changed} line(s) of purchase order {order_id}: quantities ordered and/or unit "
+                       "costs only. Received quantities, items and stock are not touched. Every line's cost on the PO "
+                       "is set to its unit cost plus its share of the shipping, less its share of the discount"
+                       + (f" ({len(requests) - changed} other line(s) re-split)." if len(requests) > changed else "."))
+            return Plan("update_po_lines", summary, requests, warnings)
 
         return self._run("update_po_lines", dry_run, confirm_code, build)
 
@@ -1970,7 +2158,8 @@ class InventoryWriter:
                     if not ref:
                         raise RuleViolation("Refused: give the invoice or order number (invoice_number).")
                     costs, parts = self._order_costs(ship_cost, other_cost, incidentals)
-                    body = {"vendorID": vendor_ref, "shopID": self._single_shop(), "refNum": ref, **costs}
+                    body = {"vendorID": vendor_ref, "shopID": self._single_shop(), "refNum": ref, **costs,
+                            "shippingCostMethod": self.DEFAULT_SHIPPING_SPLIT, "discountMethod": self.DEFAULT_DISCOUNT_SPLIT}
                 else:
                     body, _, parts = self._new_order(vendor_id, invoice_number, ship_cost, other_cost, incidentals)
                 requests.append(PlannedRequest(f"create a PO for {vendor_name}, ref {body['refNum']} ({', '.join(parts)})",
@@ -2203,6 +2392,8 @@ class InventoryWriter:
             if header:
                 requests.append(PlannedRequest(f"{po_text}: " + ", ".join(f"{k} {v}" for k, v in header.items()), "PUT",
                                                f"Order/{order_ref}.json", header))
+            new_order_body = next((r.body for r in requests if r.method == "POST" and r.path == "Order.json"), {})
+            split_onto_lines(requests, {**order, **new_order_body, **header}, on_po, warnings, order_ref)
 
             counts = {s: sum(1 for m in matches if m.status == s) for s in ("existing", "new_variant", "new_item")}
             created_first = ([f"the new vendor '{vendor_name}'"] if new_vendor is not None else []) + (
