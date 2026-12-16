@@ -669,10 +669,12 @@ INCIDENTALS = [{"label": "Freight", "amount": 25}, {"label": "Handling", "amount
                {"label": "Hangers", "amount": 6.5}, {"label": "Credit", "amount": -10}]
 
 
-def test_incidentals_add_up_into_shipping_and_other_with_the_breakdown_on_the_po(writer):
+def test_incidentals_add_up_into_shipping_and_discount_with_the_breakdown_on_the_po(writer):
+    # Every cost is split onto the items (Devon 2026-12-16): charges join Shipping, credits the Discount.
     result = writer.create_purchase_order(vendor_id=1, ref_num="INV-5522", incidentals=INCIDENTALS)
     body = result["requests"][0]["body"]
-    assert body["shipCost"] == "25.00" and body["otherCost"] == "0.50"        # 4 + 6.50 - 10
+    assert body["shipCost"] == "35.50" and body["otherCost"] == "0.00"        # 25 + 4 + 6.50
+    assert body["discountIsPercent"] == "false" and body["discountMoneyValue"] == "10.00"
     assert body["stockInstructions"] == ("Incidentals: Freight 25.00 (shipping); Handling 4.00; Hangers 6.50; "
                                          "Credit -10.00")
 
@@ -682,14 +684,16 @@ def test_kind_can_be_given_and_a_discount_is_allowed_on_a_new_po(writer):
         {"label": "Fuel surcharge", "amount": 3, "kind": "shipping"}])["requests"][0]["body"]
     assert body["shipCost"] == "3.00" and body["otherCost"] == "0.00"
     body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5524", other_cost=-15)["requests"][0]["body"]
-    assert body["otherCost"] == "-15.00" and "stockInstructions" not in body
+    assert body["otherCost"] == "0.00" and body["discountMoneyValue"] == "15.00" and "stockInstructions" not in body
+    body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5525", ship_cost=10, other_cost=5)["requests"][0]["body"]
+    assert body["shipCost"] == "15.00" and body["otherCost"] == "0.00"
 
 
 def test_intake_takes_incidentals(writer):
     result = writer.intake_invoice(**{**INVOICE, "ship_cost": None, "incidentals": INCIDENTALS})
     order = result["requests"][0]
     assert order["path"].endswith("/Order.json")
-    assert order["body"]["shipCost"] == "25.00" and order["body"]["otherCost"] == "0.50"
+    assert order["body"]["shipCost"] == "35.50" and order["body"]["otherCost"] == "0.00"
     assert order["body"]["stockInstructions"].startswith("Incidentals: Freight 25.00 (shipping)")
 
 
@@ -699,9 +703,9 @@ def test_updating_incidentals_replaces_only_their_line(writer, reads):
     result = writer.update_purchase_order(853, incidentals=[{"label": "Freight", "amount": 12},
                                                            {"label": "Hangers", "amount": 6}])
     body = result["requests"][0]["body"]
-    assert body == {"shipCost": "12.00", "otherCost": "6.00",
+    assert body == {"shipCost": "18.00",
                     "stockInstructions": "Count the vests twice\nIncidentals: Freight 12.00 (shipping); Hangers 6.00"}
-    assert "shipping 10.00 -> 12.00" in result["summary"]
+    assert "shipping 10.00 -> 18.00" in result["summary"]
 
 
 @pytest.mark.parametrize("kwargs, message", [
@@ -1035,8 +1039,8 @@ def test_a_discount_incidental_goes_to_the_pos_discount_not_other(writer):
     body = writer.create_purchase_order(vendor_id=1, ref_num="INV-5530", incidentals=[
         {"label": "Freight", "amount": 20}, {"label": "Courtesy discount", "amount": -12.5},
         {"label": "Credit", "amount": -3}])["requests"][0]["body"]
-    assert body["shipCost"] == "20.00" and body["otherCost"] == "-3.00"
-    assert body["discountIsPercent"] == "false" and body["discountMoneyValue"] == "12.50"
+    assert body["shipCost"] == "20.00" and body["otherCost"] == "0.00"
+    assert body["discountIsPercent"] == "false" and body["discountMoneyValue"] == "15.50"   # 12.50 + the 3.00 credit
     assert body["shippingCostMethod"] == "evenly" and body["discountMethod"] == "evenly"
     assert body["stockInstructions"] == ("Incidentals: Freight 20.00 (shipping); Courtesy discount -12.50 (discount); "
                                          "Credit -3.00")
@@ -1146,3 +1150,24 @@ def test_a_long_split_is_sent_in_the_background(writer, reads, fake_api, write_s
             break
         _time.sleep(0.05)
     assert saved["status"] == "finished" and len(fake_api.requests) == 46
+
+
+def test_split_po_costs_folds_other_costs_into_shipping_and_discount(writer, reads):
+    reads.data["Order"][2].update(shipCost="10", otherCost="7.96", shippingCostMethod="evenly", discountMethod="evenly",
+                                  discountIsPercent="true", discountMoneyValue="0",
+                                  stockInstructions="Incidentals: Freight 10.00 (shipping); Handling 8.00; "
+                                                    "Rounding (averaged line costs) -0.04")
+    reads.data["OrderLine"][2].update(originalPrice="30")
+    result = writer.split_po_costs([854])
+    bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
+    assert bodies["854.json"] == {"shipCost": "18.00", "otherCost": "0.00", "discountIsPercent": "false",
+                                  "discountMoneyValue": "0.04"}
+    assert bodies["12.json"] == {"price": "47.96", "shippingCost": "18", "shippingVendorCost": "18",
+                                 "discountMoneyValue": "0.04", "discountMoneyVendorValue": "0.04"}
+
+
+def test_other_without_a_breakdown_folds_by_its_sign(writer, reads):
+    reads.data["Order"][2].update(shipCost="21.85", otherCost="2.5", shippingCostMethod="evenly", discountMethod="evenly")
+    reads.data["OrderLine"][2].update(originalPrice="30")
+    bodies = {r["path"].split("/")[-1]: r["body"] for r in writer.split_po_costs([854])["requests"]}
+    assert bodies["854.json"] == {"shipCost": "24.35", "otherCost": "0.00"}

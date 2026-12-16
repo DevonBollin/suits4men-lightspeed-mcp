@@ -757,7 +757,7 @@ def create_items(
 class Incidental(BaseModel):
     label: Annotated[str, Field(description="What the charge is, as on the document, e.g. 'Freight', 'Handling', 'Hangers', 'Credit'.")]
     amount: Annotated[float, Field(description="The amount; negative for a discount or credit.")]
-    kind: Annotated[str | None, Field(description="'shipping' (the PO's Shipping), 'discount' (the PO's Discount) or 'other'. Shipping and discount are both split evenly onto the items' cost by quantity at check-in; other is not. Empty: 'discount' when the label says discount, allowance or rebate; 'shipping' when it says freight, shipping, delivery or postage; else 'other'. A credit (returned goods, an error) is 'other'.")] = None
+    kind: Annotated[str | None, Field(description="'shipping' (the PO's Shipping), 'discount' (the PO's Discount) or 'other'. Every cost is split evenly onto the items by quantity (Devon 2026-12-16): Lightspeed spreads only Shipping and Discount, so a positive 'other' charge is added to Shipping and a negative one to the Discount; the PO's Other stays 0 and the breakdown (with each kind) stays in its note. Empty: 'discount' when the label says discount, allowance or rebate; 'shipping' when it says freight, shipping, delivery or postage; else 'other'. A credit (returned goods, an error) is 'other'.")] = None
 
 
 Incidentals = Annotated[list[Incidental] | None, Field(description="Instead of ship_cost / other_cost: the document's extra charges one by one (freight, handling, hangers, fees, credits). They are added up into the PO's Shipping and Other cost, and the breakdown is kept on the PO (its stock instructions).")]
