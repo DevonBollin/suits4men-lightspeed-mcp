@@ -21,6 +21,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import config
 from . import format as fmt
 from .client import LightspeedClient
 from .errors import ApiError
@@ -89,6 +90,7 @@ def line_net_sales(line: dict) -> float:
 # Every named segment of the path must be listed here. Anything else
 # (Customer, Employee, Discount, Register, payments, ...) is refused before
 # a request is made. To allow another inventory endpoint, add it here.
+# The whole guard is skipped while config.API_GET_RESTRICTED is False.
 
 API_GET_ENDPOINTS = frozenset({
     # items and stock
@@ -111,7 +113,11 @@ BLOCKED_RELATION_WORDS = re.compile(r"customer|employee|payment|cccharge|credita
 
 
 def check_api_get_request(path: str, params: dict[str, str]) -> None:
-    """Raise ValueError unless `path` and its load_relations stay inside inventory data."""
+    """Raise ValueError unless `path` and its load_relations stay inside inventory data.
+
+    Does nothing while config.API_GET_RESTRICTED is False (full read access)."""
+    if not config.API_GET_RESTRICTED:
+        return
     clean = (path or "").strip().replace("\\", "/").split("?")[0].lstrip("/")
     clean = re.sub(r"^(API/V3/)?(Account/\d+/)?", "", clean).removesuffix(".json")
     for segment in (s for s in clean.split("/") if s):
@@ -984,7 +990,7 @@ class InventoryReader:
 
     def api_get(self, path: str, params: dict | None = None, all_pages: bool = False, max_records: int = 200) -> dict:
         params = {str(k): v if isinstance(v, str) else json.dumps(v) for k, v in (params or {}).items()}
-        check_api_get_request(path, params)  # inventory endpoints only; see API_GET_ENDPOINTS
+        check_api_get_request(path, params)  # no-op unless config.API_GET_RESTRICTED
         if not all_pages:
             return self.client.get(path, params)
         max_records = max(1, min(int(max_records), 1000))

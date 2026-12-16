@@ -44,7 +44,21 @@ SCOPES = [
     "employee:special_orders",   # customer special orders
     "employee:vendor_returns",   # returns to vendors
     "employee:tags",             # product tags (fabric, finish, construction) on items
+    # Added 2026-12-09 for full read access (api_get unrestricted). Not live until bootstrap.py
+    # is re-run. Untested: if one of these is refused at sign-in, drop it and re-run.
+    "employee:customers_read",   # customers, customer types, credit accounts (read-only scope)
+    "employee:reports",          # reporting data
+    "employee:transfers",        # inventory transfers
+    "employee:workbench",        # work orders
 ]
+
+# api_get guard. True: api_get reads only the inventory endpoints in
+# reader.API_GET_ENDPOINTS and refuses load_relations that reach customer,
+# employee or payment records. False: api_get reads any endpoint the token's
+# scopes allow, people and payments included. Still GET only either way.
+# Turned off 2026-12-09 at Devon's request for full read access; set back to
+# True to restore the inventory-only guard (takes effect on server restart).
+API_GET_RESTRICTED = False
 
 # The employee that inventory-count entries are recorded under (Lightspeed requires one per
 # counted item). Employee 1 counted every item in the store's counts and created its recent POs

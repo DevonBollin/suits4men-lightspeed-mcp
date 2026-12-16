@@ -391,14 +391,13 @@ def api_get(
     all_pages: Annotated[bool, Field(description="Follow pagination and return all records (up to max_records).")] = False,
     max_records: Annotated[int, Field(description="With all_pages: stop after this many records (1-1000).")] = 200,
 ) -> str:
-    """Read-only GET of a Lightspeed V3 inventory endpoint for this account, returning
-    Lightspeed's raw (untrimmed) JSON. For anything the other tools do not cover. GET only:
-    it cannot change anything. Inventory endpoints only: Item, ItemShop, ItemMatrix,
-    ItemAttributeSet, Category, Manufacturer, Vendor, Shop, Order, OrderLine, Shipment,
-    VendorReturn, CatalogVendorItem, InventoryLog, InventoryCount(Item/Calc), Sale, SaleLine,
-    SpecialOrder, TaxClass, Image, CustomField, Serialized. Customer, employee and payment
-    records (and relations that load them) are refused. Filter syntax: field=value,
-    field=~,%text% (like), field=IN,[1,2], field=>,5. See developers.lightspeedhq.com/retail."""
+    """Read-only GET of any Lightspeed V3 endpoint for this account that the login's scopes
+    allow, returning Lightspeed's raw (untrimmed) JSON. For anything the other tools do not
+    cover: inventory, sales and sale lines, payments (load_relations ["SalePayments",
+    "SalePayments.PaymentType"]), registers, customers, employees, discounts. GET only: it
+    cannot change anything. Endpoints outside the scopes answer 403. Filter syntax:
+    field=value, field=~,%text% (like), field=IN,[1,2], field=>,5. See
+    developers.lightspeedhq.com/retail."""
     return run(lambda r: r.api_get(path, params, all_pages, max_records))
 
 

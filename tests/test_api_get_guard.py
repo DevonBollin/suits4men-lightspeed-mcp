@@ -1,4 +1,5 @@
-"""api_get reads inventory data only: no customers, employees or payments.
+"""api_get guard: with config.API_GET_RESTRICTED on, inventory data only (no customers,
+employees or payments); with it off, any path goes through (still GET only).
 
 The token can read Customer and Employee (they come with one of the scopes),
 so the escape hatch has to refuse them itself, before any request is made.
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from lightspeed_mcp import config
 from lightspeed_mcp.reader import InventoryReader
 from tests.test_reader import CannedClient
 
@@ -15,6 +17,11 @@ from tests.test_reader import CannedClient
 @pytest.fixture
 def client():
     return CannedClient(matrix_readable=True)
+
+
+@pytest.fixture
+def restricted(monkeypatch):
+    monkeypatch.setattr(config, "API_GET_RESTRICTED", True)
 
 
 @pytest.mark.parametrize("path", [
@@ -32,7 +39,7 @@ def client():
     "Tag.json",
     "customer.json",  # Lightspeed names are case-sensitive; lowercase is not on the list either
 ])
-def test_non_inventory_paths_are_refused_before_any_request(client, path):
+def test_non_inventory_paths_are_refused_before_any_request(restricted, client, path):
     with pytest.raises(ValueError, match="only reads inventory data"):
         InventoryReader(client).api_get(path)
     with pytest.raises(ValueError):
@@ -49,13 +56,13 @@ def test_non_inventory_paths_are_refused_before_any_request(client, path):
     '["Item","Customer"',  # malformed JSON is checked as text
     "Customer",
 ])
-def test_relations_that_reach_people_or_payments_are_refused(client, relations):
+def test_relations_that_reach_people_or_payments_are_refused(restricted, client, relations):
     with pytest.raises(ValueError, match="kept out of this server"):
         InventoryReader(client).api_get("Sale.json", {"load_relations": relations})
     assert client.calls == []
 
 
-def test_relations_given_as_a_list_are_checked_too(client):
+def test_relations_given_as_a_list_are_checked_too(restricted, client):
     with pytest.raises(ValueError, match="kept out"):
         InventoryReader(client).api_get("Sale.json", {"load_relations": ["SaleLines", "Customer"]})
     assert client.calls == []
@@ -74,5 +81,18 @@ def test_relations_given_as_a_list_are_checked_too(client):
     ("API/V3/Account/304581/Shop.json", None),
 ])
 def test_inventory_paths_still_work(client, path, params):
+    InventoryReader(client).api_get(path, params)
+    assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize("path, params", [
+    ("Customer.json", None),
+    ("Employee/10.json", None),
+    ("Register.json", None),
+    ("PaymentType.json", None),
+    ("Sale.json", {"load_relations": '["SaleLines","SalePayments","SalePayments.PaymentType","Customer"]'}),
+])
+def test_unrestricted_mode_lets_everything_through(monkeypatch, client, path, params):
+    monkeypatch.setattr(config, "API_GET_RESTRICTED", False)
     InventoryReader(client).api_get(path, params)
     assert len(client.calls) == 1

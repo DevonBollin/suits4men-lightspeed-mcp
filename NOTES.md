@@ -821,3 +821,15 @@ tools the restructure needs. No real write was made.
 - `PUT ItemMatrix/7 {description: "Caravelli Suit"}` (update_matrix) changed the matrix record only. Snapshot compare 2026-11-06_000810 -> 2026-11-06_001608: 0 of its 400 items changed; item 1345 is still "Caravelli Beige 50S Classic". Same for matrix 10 (4 items). update_matrix's warning that Lightspeed renames every item is therefore wrong for the API; correct it. Untested: whether saving the matrix in the Lightspeed web UI regenerates item names, and whether a matrix price/cost PUT reaches items (by analogy, probably not).
 - Category moves through the API (move_category, 2026-11-06) keep items in the moved category; confirm codes for category writes are invalidated by any other category write, so moves/renames/deletes must be dry-run and sent one at a time.
 - 2026-11-06: `PUT ItemMatrix/7 {Prices: Default 599.95, MSRP 995, Online 0}` (update_matrix price) changed the matrix only; item 1187 kept Default 599.95 / MSRP 795 / Online 549.95 and its timestamp. Matrix price/cost updates through the API do not reach existing items.
+
+## api_get unrestricted (2026-12-09)
+
+- `config.API_GET_RESTRICTED = False`: `api_get` skips the endpoint allowlist and the
+  customer/employee/payment `load_relations` filter, so it reads anything the token's scopes
+  allow (Customer, Employee, Register, PaymentType, Discount, SalePayments, ...). Still GET only.
+  Set it back to `True` to restore the inventory-only guard; `tests/test_api_get_guard.py`
+  covers both modes.
+- `SCOPES` gained `employee:customers_read`, `employee:reports`, `employee:transfers`,
+  `employee:workbench` for the endpoints that answered 403. Untested until bootstrap.py is
+  re-run as the owner. Not added: `admin*` (store settings, writable), `employee:all_read`
+  (untested, not on the scopes page).
