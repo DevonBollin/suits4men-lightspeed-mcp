@@ -818,7 +818,7 @@ class PoLineEdit(BaseModel):
 
 @write_tool
 def split_po_costs(
-    order_ids: Annotated[list[int], Field(description="Unfinished purchase orders (at most 60 per call).")],
+    order_ids: Annotated[list[int], Field(description="Unfinished purchase orders (at most 600 per call). A plan of more than 40 requests is sent in the background: the reply returns at once and the outcome goes to state/split_po_costs result.json.")],
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:

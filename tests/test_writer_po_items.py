@@ -1118,3 +1118,31 @@ def test_changing_the_shipping_re_splits_the_lines(writer, reads):
     reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
     result = writer.update_purchase_order(854, ship_cost=8)
     assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8", "shippingVendorCost": "8"}
+
+
+def test_five_decimal_shares_already_written_are_seen_as_done(writer, reads):
+    reads.data["Order"][2].update(shipCost="94.40", shippingCostMethod="evenly", discountMethod="evenly")
+    reads.data["OrderLine"][2].update(quantity="35", originalPrice="69.9", price="72.59714", shippingCost="2.69714",
+                                      shippingVendorCost="2.69714")
+    with pytest.raises((RuleViolation, WriteRefused), match="already carries its share"):
+        writer.split_po_costs([854])
+
+
+def test_a_long_split_is_sent_in_the_background(writer, reads, fake_api, write_switch):
+    import json as _json
+    import time as _time
+    reads.data["Order"][0].update(shipCost="10", shippingCostMethod="evenly", discountMethod="evenly")
+    for n in range(45):
+        reads.data["OrderLine"].append({"orderLineID": str(100 + n), "orderID": "853", "itemID": "1644", "quantity": "1",
+                                        "numReceived": "0", "checkedIn": "0", "price": "5", "originalPrice": "5"})
+    result = writer.split_po_costs([853])
+    assert result["request_count"] == 46 and result["requests_not_shown"] == 34
+    turn_on(write_switch)
+    started = writer.split_po_costs([853], dry_run=False, confirm_code=result["confirm_code"])
+    assert started["started_in_background"]
+    for _ in range(100):
+        saved = _json.loads(open(started["result_file"], encoding="utf-8").read())
+        if saved["status"] != "running":
+            break
+        _time.sleep(0.05)
+    assert saved["status"] == "finished" and len(fake_api.requests) == 46

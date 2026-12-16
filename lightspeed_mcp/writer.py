@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from datetime import date, datetime
@@ -122,6 +123,10 @@ class Plan:
     basis: dict | None = None
     max_requests: int = 100  # an invoice intake may need more (a PO, items, lines, dates)
     shown_requests: int | None = None  # a dry run of a long plan shows only this many request bodies
+    # A long plan (thousands of requests at Lightspeed's rate of about one write per 1.6 s) outlasts a tool call
+    # (about 100 s, seen 2026-12-16), so it is sent by a background thread; the reply returns at once and the
+    # outcome goes to this file (progress: the write log, by confirm code).
+    background_result: Path | None = None
 
     def confirm_code(self) -> str:
         """A short fingerprint of the exact requests (and basis). Any change to either changes it."""
@@ -261,6 +266,13 @@ def unit_text(value: float) -> str:
     return "0" if text in ("", "-0") else text
 
 
+def raw_number(value) -> float:
+    try:
+        return float(value) if value not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def price_text(value: float) -> str:
     """A line's cost on the PO: 2 decimals when that is exact (63.50), else up to 5 (23.088)."""
     return f"{value:.2f}" if abs(round(value, 2) - round(value, 5)) < 1e-9 else unit_text(value)
@@ -343,7 +355,8 @@ def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[
                                    or (fmt.number(line.get("discountMoneyVendorValue")) or 0)):
             want["discountMoneyValue"] = want["discountMoneyVendorValue"] = "0"
         # Only what differs from the line as it is; a price the plan already sets is always replaced by the full one.
-        have = {k: fmt.number(line.get(k)) or 0.0 for k in want}
+        # Read unrounded (fmt.number rounds to 4 decimals; the shares have 5).
+        have = {k: raw_number(line.get(k)) for k in want}
         want = {k: v for k, v in want.items() if abs(float(v) - have[k]) >= 0.00001 or k in body}
         if not want:
             continue
@@ -499,7 +512,34 @@ class InventoryWriter:
                 "the data in Lightspeed changed since the dry run. Nothing was sent. Run the dry run again and show "
                 "the user the new payload."
             )
+        if plan.background_result is not None:
+            return self._execute_in_background(plan, code)
         return self._execute(plan, code)
+
+    def _execute_in_background(self, plan: Plan, code: str) -> dict:
+        result_file = plan.background_result
+        result_file.parent.mkdir(parents=True, exist_ok=True)
+        result_file.write_text(json.dumps({"confirm_code": code, "status": "running", "requests": len(plan.requests),
+                                           "started": datetime.now().isoformat(timespec="seconds")}, indent=1),
+                               encoding="utf-8")
+
+        def work():
+            try:
+                outcome = self._execute(plan, code)
+                status = "finished" if outcome.get("finished") else "stopped"
+            except Exception as e:  # noqa: BLE001 - recorded for the next call to read
+                outcome, status = {"error": f"{type(e).__name__}: {e}"}, "error"
+            result_file.write_text(json.dumps({"confirm_code": code, "status": status, "requests": len(plan.requests),
+                                               "ended": datetime.now().isoformat(timespec="seconds"),
+                                               "outcome": outcome}, indent=1, default=str), encoding="utf-8")
+
+        threading.Thread(target=work, name=f"{plan.tool}-{code}", daemon=True).start()
+        return {"dry_run": False, "started_in_background": True, "summary": plan.summary,
+                "request_count": len(plan.requests), "confirm_code": code, "result_file": str(result_file),
+                "progress": f"The write log counts each request sent under confirm code {code}. Every request sets a "
+                            "value outright, so if the run is cut off (the app closed), a new dry run lists only "
+                            "what is left.",
+                "write_log": str(self.writes.write_log.path)}
 
     def _dry_run_result(self, plan: Plan, code: str) -> dict:
         writes_on = self.writes.switch.is_on()
@@ -1901,7 +1941,7 @@ class InventoryWriter:
 
         return self._run("update_purchase_order", dry_run, confirm_code, build)
 
-    MAX_SPLIT_ORDERS = 60
+    MAX_SPLIT_ORDERS = 600
 
     def split_po_costs(self, order_ids: list[int], dry_run: bool = True, confirm_code: str | None = None) -> dict:
         """Every line of these unfinished POs gets its per-unit share of the PO's shipping and discount (split evenly
@@ -1914,12 +1954,15 @@ class InventoryWriter:
                 raise RuleViolation("Refused: the same purchase order is listed twice.")
             if len(ids) > self.MAX_SPLIT_ORDERS:
                 raise RuleViolation(f"Refused: {len(ids)} purchase orders; the limit is {self.MAX_SPLIT_ORDERS} per call.")
-            orders, _ = self.client.get_all("Order.json", {"orderID": "IN,[" + ",".join(ids) + "]", "archived": "true"})
-            by_id = {str(o.get("orderID")): o for o in orders}
+            by_id: dict[str, dict] = {}
             lines_by_order: dict[str, list[dict]] = {}
-            rows, _ = self.client.get_all("OrderLine.json", {"orderID": "IN,[" + ",".join(ids) + "]"})
-            for line in rows:
-                lines_by_order.setdefault(str(line.get("orderID")), []).append(line)
+            for start in range(0, len(ids), 100):
+                chunk = "IN,[" + ",".join(ids[start:start + 100]) + "]"
+                orders, _ = self.client.get_all("Order.json", {"orderID": chunk, "archived": "true"})
+                by_id.update({str(o.get("orderID")): o for o in orders})
+                rows, _ = self.client.get_all("OrderLine.json", {"orderID": chunk})
+                for line in rows:
+                    lines_by_order.setdefault(str(line.get("orderID")), []).append(line)
             requests: list[PlannedRequest] = []
             warnings: list[str] = []
             table, untouched = [], []
@@ -1964,7 +2007,9 @@ class InventoryWriter:
                        + (f" | Already split, unchanged: {', '.join(untouched)}." if untouched else ""))
             return Plan("split_po_costs", summary, requests, warnings,
                         after="Stock and item costs change only when Add Received To Inventory is clicked on each PO.",
-                        max_requests=3000, shown_requests=12)
+                        max_requests=8000, shown_requests=12,
+                        background_result=(self.writes.write_log.path.parent / f"split_po_costs result.json"
+                                           if len(requests) > 40 else None))
 
         return self._run("split_po_costs", dry_run, confirm_code, build)
 
