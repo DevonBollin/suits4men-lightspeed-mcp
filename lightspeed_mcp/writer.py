@@ -372,6 +372,14 @@ def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[
     posted = [r for r in requests if r.method == "POST" and r.path == "OrderLine.json"
               and str((r.body or {}).get("orderID")) == str(order_ref)]
     puts = {r.path: r for r in requests if r.method == "PUT" and r.path.startswith("OrderLine/")}
+    # A PUT of the PO's costs makes Lightspeed re-split the lines itself, from its own (possibly stale) line
+    # discounts (PO 1063, 2026-12-16: every price came out 0.00122 short). After one, every line's full set of
+    # values is written, even those that look right now.
+    header_changes_costs = any(
+        r.method == "PUT" and r.path == f"Order/{order_ref}.json"
+        and set(r.body or {}) & {"shipCost", "otherCost", "discount", "discountMoneyValue", "discountIsPercent",
+                                 "shippingCostMethod", "discountMethod"}
+        for r in requests)
     deleted = {r.path for r in requests if r.method == "DELETE" and r.path.startswith("OrderLine/")}
     current = []
     for line in lines:
@@ -415,7 +423,12 @@ def split_onto_lines(requests: list["PlannedRequest"], order: dict, lines: list[
         # Only what differs from the line as it is; a price the plan already sets is always replaced by the full one.
         # Read unrounded (fmt.number rounds to 4 decimals; the shares have 5).
         have = {k: raw_number(line.get(k)) for k in want}
-        want = {k: v for k, v in want.items() if abs(float(v) - have[k]) >= 0.00001 or k in body}
+        if header_changes_costs:
+            want["price"] = want.get("price") or price_text(original + ship_share - discount_share)
+            want["discountMoneyValue"] = want.get("discountMoneyValue", "0")
+            want["discountMoneyVendorValue"] = want.get("discountMoneyVendorValue", "0")
+        else:
+            want = {k: v for k, v in want.items() if abs(float(v) - have.get(k, 0.0)) >= 0.00001 or k in body}
         if not want:
             continue
         if fmt.integer(line.get("checkedIn")) or 0:

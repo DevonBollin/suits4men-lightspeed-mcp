@@ -1109,7 +1109,7 @@ def test_split_po_costs_spreads_the_shipping_onto_unchecked_lines(writer, reads)
     result = writer.split_po_costs([853])
     bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
     assert bodies["853.json"] == {"shippingCostMethod": "evenly", "discountMethod": "evenly"}
-    assert bodies["10.json"] == {"price": "67.00", "shippingCost": "2", "shippingVendorCost": "2"}   # 10 / 5 units
+    assert bodies["10.json"] == {"price": "67.00", "shippingCost": "2", "shippingVendorCost": "2", "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}   # 10 / 5 units
     assert "11.json" not in bodies and any("already have goods added" in w for w in result["warnings"])
 
 
@@ -1124,7 +1124,7 @@ def test_changing_the_shipping_re_splits_the_lines(writer, reads):
     reads.data["Order"][2].update(shipCost="5", shippingCostMethod="evenly", discountMethod="evenly")
     reads.data["OrderLine"][2].update(originalPrice="30", shippingCost="5", price="35")
     result = writer.update_purchase_order(854, ship_cost=8)
-    assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8", "shippingVendorCost": "8"}
+    assert result["requests"][1]["body"] == {"price": "38.00", "shippingCost": "8", "shippingVendorCost": "8", "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}
 
 
 def test_five_decimal_shares_already_written_are_seen_as_done(writer, reads):
@@ -1164,7 +1164,7 @@ def test_split_po_costs_nets_other_costs_into_shipping(writer, reads):
     result = writer.split_po_costs([854])
     bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
     assert bodies["854.json"] == {"shipCost": "17.96", "otherCost": "0.00"}
-    assert bodies["12.json"] == {"price": "47.96", "shippingCost": "17.96", "shippingVendorCost": "17.96"}
+    assert bodies["12.json"] == {"price": "47.96", "shippingCost": "17.96", "shippingVendorCost": "17.96", "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}
 
 
 def test_other_without_a_breakdown_folds_by_its_sign(writer, reads):
@@ -1186,6 +1186,20 @@ def test_a_po_whose_credits_went_to_the_discount_gets_them_netted_into_shipping(
     bodies = {r["path"].split("/")[-1]: r["body"] for r in result["requests"]}
     assert bodies["854.json"] == {"shipCost": "76.07", "discountIsPercent": "true", "discountMoneyValue": "0",
                                   "discount": "0"}
-    assert bodies["12.json"] == {"price": "33.30739", "shippingCost": "3.30739", "shippingVendorCost": "3.30739"}
+    assert bodies["12.json"] == {"price": "33.30739", "shippingCost": "3.30739", "shippingVendorCost": "3.30739", "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}
 
 
+
+
+def test_after_a_header_cost_change_every_line_is_rewritten_in_full(writer, reads):
+    # PO 1063, 2026-12-16: the header PUT made Lightspeed re-split the lines with stale discounts; lines that
+    # looked right were skipped and stayed 0.00122 short.
+    reads.data["Order"][2].update(shipCost="10", otherCost="0", shippingCostMethod="evenly", discountMethod="evenly",
+                                  discountIsPercent="false", discountMoneyValue="0", discount="0",
+                                  stockInstructions="Incidentals: Freight 10.00 (shipping); Rounding (averaged line costs) -0.05")
+    reads.data["OrderLine"][2].update(quantity="5", originalPrice="30", shippingCost="2", shippingVendorCost="2",
+                                      discountMoneyValue="0.01", discountMoneyVendorValue="0.01", price="31.99")
+    bodies = {r["path"].split("/")[-1]: r["body"] for r in writer.split_po_costs([854])["requests"]}
+    assert bodies["854.json"] == {"shipCost": "9.95"}
+    assert bodies["12.json"] == {"price": "31.99", "shippingCost": "1.99", "shippingVendorCost": "1.99",
+                                 "discountMoneyValue": "0", "discountMoneyVendorValue": "0"}
