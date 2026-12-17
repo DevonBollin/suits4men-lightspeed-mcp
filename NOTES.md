@@ -631,6 +631,10 @@ Built on the owner's request (the rest of the CRUD table). Docs findings:
   totals"). What happens to the lines and whether it can be undone is unconfirmed.
 - **Vendor DELETE** archives; unarchiving isn't documented. `archive_vendor`
   refuses a vendor that is any active item's default or has an unfinished PO.
+  `archive_vendors` (2026-12-17) does the same for up to 700 vendors in one
+  approval, reading vendors, items and unfinished POs with `IN,[...]` filters
+  (100 IDs a query) and all matrices once; it was added to archive the ~595
+  supplier-directory vendors bulk-loaded into the account on 2025-06-17.
 - **Manufacturer:** PUT `name`; DELETE is not allowed at all.
 - **Category:** POST/PUT `name`, `fullPathName`, `parentID` (nested set, the
   documented pattern sends the path too); POST/PUT/DELETE cost 10 drips; **DELETE

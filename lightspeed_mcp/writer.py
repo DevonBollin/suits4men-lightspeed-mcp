@@ -50,6 +50,7 @@ from .rules import RuleViolation
 from .write_path import WriteClient
 
 MAX_REQUESTS_PER_CALL = 100  # variants or PO lines in one call
+MAX_VENDOR_ARCHIVES_PER_CALL = 700  # archive_vendors: a whole imported supplier directory at once
 MAX_LINE_QUANTITY = 1000  # a sanity limit for one PO line
 MAX_INVOICE_LINES = 100  # one invoice; each line can need up to 3 requests (item, vendor number, PO line)
 MAX_BATCH_INVOICES = 25  # intake_invoices: invoices in one approval
@@ -3679,6 +3680,64 @@ class InventoryWriter:
 
         return self._run("archive_vendor", dry_run, confirm_code, build)
 
+    def archive_vendors(self, vendor_ids: list[int], dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """archive_vendor for many vendors in one approval (e.g. a supplier directory imported into the vendor
+        list), with the same checks, read in batches: each vendor must exist and be active, be the default
+        vendor of no active item or matrix, and have no unfinished purchase order."""
+
+        def build() -> Plan:
+            if not vendor_ids:
+                raise RuleViolation("Refused: give at least one vendor.")
+            if len(vendor_ids) > MAX_VENDOR_ARCHIVES_PER_CALL:
+                raise RuleViolation(f"Refused: {len(vendor_ids)} vendors; the limit is "
+                                    f"{MAX_VENDOR_ARCHIVES_PER_CALL} per call.")
+            ids = [str(int(v)) for v in vendor_ids]
+            if len(set(ids)) != len(ids):
+                raise RuleViolation("Refused: the same vendor is listed twice.")
+            vendors: dict[str, dict] = {}
+            in_use: dict[str, str] = {}  # vendor -> why it can't be archived
+            for batch in batches(sorted(ids, key=int)):
+                rows, _ = self.client.get_all("Vendor.json", {"vendorID": id_filter(batch), "archived": "true"})
+                vendors.update({str(r.get("vendorID")): r for r in rows})
+                items, _ = self.client.get_all("Item.json", {"defaultVendorID": id_filter(batch)})
+                for it in items:
+                    in_use.setdefault(str(it.get("defaultVendorID")), f"default vendor of {item_label(it)}")
+                orders, _ = self.client.get_all("Order.json", {"vendorID": id_filter(batch), "complete": "false"})
+                for o in orders:
+                    in_use.setdefault(str(o.get("vendorID")), f"unfinished purchase order {o.get('orderID')}")
+            for m in self._all_matrices():
+                if not fmt.flag(m.get("archived")):
+                    in_use.setdefault(str(m.get("defaultVendorID")),
+                                      f"default vendor of matrix {m.get('itemMatrixID')} '{fmt.text(m.get('description'))}'")
+            missing = [i for i in ids if i not in vendors or fmt.flag(vendors[i].get("archived"))]
+            if missing:
+                raise RuleViolation(f"Refused: vendor(s) {', '.join(missing)} do not exist (or are archived).")
+            blocked = [f"{i} '{fmt.text(vendors[i].get('name'))}' ({in_use[i]})" for i in ids if i in in_use]
+            if blocked:
+                raise RuleViolation("Refused: still in use, move or finish these first: " + "; ".join(blocked[:10])
+                                    + (f" and {len(blocked) - 10} more" if len(blocked) > 10 else "") + ".")
+            requests, basis = [], {}
+            for i in ids:
+                vendor = vendors[i]
+                before = {k: vendor.get(k) for k in ("vendorID", "name", "accountNumber", "priceLevel", "updatePrice",
+                                                     "updateCost", "updateDescription", "shareSellThrough")
+                          if vendor.get(k) is not None}
+                requests.append(PlannedRequest(f"archive vendor {i} '{fmt.text(vendor.get('name'))}'", "DELETE",
+                                               f"Vendor/{i}.json", None, before=before))
+                basis[i] = vendor.get("timeStamp")
+            names = ", ".join(f"{i} {fmt.text(vendors[i].get('name'))}" for i in ids[:15])
+            summary = (f"Archive {len(requests)} vendor(s): {names}" + (f" and {len(ids) - 15} more" if len(ids) > 15
+                                                                         else "")
+                       + ". None is the default vendor of an active item or matrix, and none has an unfinished PO. "
+                       "Lightspeed archives a vendor on DELETE (it is not erased); past POs and returns keep it.")
+            return Plan("archive_vendors", summary, requests,
+                        ["Unarchiving a vendor isn't documented for the API; it may need doing in Lightspeed."],
+                        basis={"vendors": basis}, max_requests=MAX_VENDOR_ARCHIVES_PER_CALL, shown_requests=12,
+                        background_result=(self.writes.write_log.path.parent / "archive_vendors result.json"
+                                           if len(requests) > 40 else None))
+
+        return self._run("archive_vendors", dry_run, confirm_code, build)
+
     # ---- 18. rename a brand ------------------------------------------------------------------------------------
 
     def rename_brand(self, manufacturer_id: int, name: str, allow_similar_name: bool = False, dry_run: bool = True,
@@ -3991,7 +4050,7 @@ class InventoryWriter:
                 if (key, value) not in names:
                     names[key, value] = {
                         "defaultVendorID": lambda v: fmt.text(self._active_vendor(v).get("name")) or "",
-                        "manufacturerID": self._manufacturer_name,
+                        "manufacturerID": lambda v: "no brand" if v == "0" else self._manufacturer_name(v),
                         "categoryID": self._active_category_path}[key](value)
                 return names[key, value]
 
@@ -4013,6 +4072,8 @@ class InventoryWriter:
                     if entry.get(arg) is None:
                         continue
                     new = str(int(entry[arg]))
+                    if new == "0" and key != "manufacturerID":
+                        raise RuleViolation(f"Refused: an item must keep a {label}; 0 only clears the brand.")
                     old = str(fmt.ref_id(item.get(key)) or 0)
                     if new == old:
                         continue

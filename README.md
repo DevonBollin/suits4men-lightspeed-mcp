@@ -276,6 +276,7 @@ across several entries and switched over atomically. See
 | `archive_purchase_order` | `DELETE Order/<id>.json` (Lightspeed archives) for a PO where nothing was received; logged first | Archive a PO with goods received, or a finished one |
 | `correct_vendor_numbers` | `PUT Item/<id>.json`: an existing vendor number's new value (its ID and cost kept) | Remove a vendor number (not documented) |
 | `update_vendor` / `archive_vendor` | `PUT Vendor/<id>.json` (name, account number) / `DELETE` (archives) | Archive a vendor still used by an active item or an open PO |
+| `archive_vendors` | `DELETE Vendor/<id>.json` per vendor (archives), up to 700 in one approval, sent in the background past 40 | Archive any vendor in the list that is still used by an active item or matrix or has an open PO (the whole call is refused) |
 | `rename_brand` | `PUT Manufacturer/<id>.json`: name | Take another brand's name |
 | `create_category` / `rename_category` / `delete_category` | `POST`/`PUT Category` (name, path, parent) / `DELETE` (for good) | Rename one with subcategories; delete one with items, matrices or subcategories |
 | `move_category` | `PUT Category/<id>.json`: new parent and path; its items and matrices move with it | Move one with subcategories (rebuild a branch leaf by leaf), or rename it |
@@ -284,7 +285,7 @@ across several entries and switched over atomically. See
 | `create_inventory_count` | `POST InventoryCount.json` + one `POST InventoryCountItem.json` per counted item | **Reconcile** (the step that changes stock stays a click in Lightspeed) |
 | `settle_section` | For a counted section: before reconcile, one `POST InventoryCountItem.json` per OLD item that still has stock, counted at 0; after reconcile, `DELETE Item/<id>.json` for each OLD item the count settled at 0 (archive_item's checks) | Reconcile; archive an OLD item that wasn't in the count or still has stock; touch a matrix |
 | `create_attribute_set` / `update_attribute_set` | `POST`/`PUT ItemAttributeSet`: a set's name and its 1-3 attribute names (one is always Color) | Touch Lightspeed's built-in sets 1-4; remove, swap or move Color in a set that matrices use |
-| `reassign_items` | `PUT Item/<id>.json` per item: default vendor, brand and/or category, only what changes | Touch an item in a matrix (`update_matrix` does the whole matrix), or prices, cost, stock and vendor numbers |
+| `reassign_items` | `PUT Item/<id>.json` per item: default vendor, brand (0 clears it) and/or category, only what changes | Touch an item in a matrix (`update_matrix` does the whole matrix), or prices, cost, stock and vendor numbers |
 | `set_upcs` | `PUT Item/<id>.json` per item with only `upc`: the barcode number from its box or tag | Save a UPC that fails its check digit or is already on another item (archived ones too) |
 
 `receive_po_lines` marks goods as received on the PO. Stock on hand changes

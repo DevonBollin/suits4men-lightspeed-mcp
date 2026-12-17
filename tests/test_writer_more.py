@@ -98,6 +98,49 @@ def test_archive_vendor_with_an_open_po_is_refused(writer, reads):
         writer.archive_vendor(21)
 
 
+def test_archive_vendors(writer, reads):
+    from tests.test_writer import VENDORS
+    extra = [{"vendorID": "700", "name": "Broder Brothers", "archived": "false", "timeStamp": "t"},
+             {"vendorID": "701", "name": "Yellowman (YMX)", "archived": "false", "timeStamp": "t"}]
+    VENDORS.extend(extra)
+    try:
+        result = writer.archive_vendors([700, 701])
+        assert [(r["method"], r["path"].split("/")[-1], r["body"]) for r in result["requests"]] == [
+            ("DELETE", "700.json", None), ("DELETE", "701.json", None)]
+        assert "700 Broder Brothers, 701 Yellowman (YMX)" in result["summary"]
+        # one read of each kind for the batch, not one per vendor
+        assert sum(1 for path, _ in reads.calls if path == "Vendor.json") == 1
+        assert sum(1 for path, _ in reads.calls if path == "Item.json") == 1
+    finally:
+        for v in extra:
+            VENDORS.remove(v)
+
+
+@pytest.mark.parametrize("ids, message", [
+    ([], "at least one"),
+    ([21, 21], "listed twice"),
+    ([21, 999], "999 do not exist"),
+    ([1], "default vendor of"),                # every canned item and matrix uses vendor 1
+    (list(range(2, 703)), "limit is 700"),
+])
+def test_archive_vendors_rules(writer, fake_api, ids, message):
+    with pytest.raises(RuleViolation, match=message):
+        writer.archive_vendors(ids)
+    assert fake_api.requests == []
+
+
+def test_archive_vendors_refuses_the_whole_call_for_an_open_po(writer, reads):
+    reads.data["Order"].append({"orderID": "860", "vendorID": "21", "complete": "false", "archived": "false"})
+    with pytest.raises(RuleViolation, match="21 'Fiorelli Supply' \\(unfinished purchase order 860\\)"):
+        writer.archive_vendors([21])
+
+
+def test_archive_vendors_refuses_a_matrix_default_vendor(writer, reads):
+    reads.data["ItemMatrix"][0]["defaultVendorID"] = "21"
+    with pytest.raises(RuleViolation, match="default vendor of matrix"):
+        writer.archive_vendors([21])
+
+
 # ---- brands --------------------------------------------------------------------------------------------------
 
 

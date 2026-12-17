@@ -48,7 +48,15 @@ def test_reassign_warns_that_the_vendor_number_stays_with_the_old_vendor(writer,
     assert any("CS-ALL stays filed under the old vendor" in w for w in result["warnings"])
 
 
+def test_reassign_brand_0_clears_the_brand(writer):
+    result = writer.reassign_items([{"item_id": 1186, "manufacturer_id": 0}])
+    [request] = result["requests"]
+    assert request["body"] == {"manufacturerID": "0"}
+    assert "brand 1 -> 0 (no brand)" in request["does"]
+
+
 @pytest.mark.parametrize("items, message", [
+    ([{"item_id": 1186, "vendor_id": 0}], "must keep a vendor"),
     ([{"item_id": 1644, "vendor_id": 21}], "in matrix 7"),          # update_matrix changes a whole matrix
     ([{"item_id": 1700, "vendor_id": 21}], "archived"),
     ([{"item_id": 1186, "vendor_id": 1}], "nothing to change"),

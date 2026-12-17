@@ -109,12 +109,13 @@ DRY_RUNS = [
     ("update_item_prices", {"items": [{"item_id": 2321, "msrp": 695}]}),
     ("set_reorder_levels", {"items": [{"item_id": 1644, "reorder_point": 1, "reorder_level": 3}]}),
     ("archive_purchase_order", {"order_id": 353}),          # 2024, nothing received
-    ("archive_vendor", {"vendor_id": 700}),                 # active copy of archived "Broder Brothers" (101)
+    ("archive_vendor", {"vendor_id": 19}),                  # Forsyth of Canada: one finished 2025 PO, no items
+    ("archive_vendors", {"vendor_ids": [19, 698]}),         # + Trans Pacific Wholesale: one finished 2025 PO
     ("create_category", {"name": "Hats", "parent_id": 60}),
     ("delete_category", {"category_id": 119}),              # empty
     ("create_inventory_count", {"name": "Neck ties check", "items": [{"item_id": 1387, "counted": 150}]}),
-    # Belt and silk scarf: off the archived "Ties, Boxers & Socks" (51) onto the active "Ties, Boxers, and Socks" (2).
-    ("reassign_items", {"items": [{"item_id": 1380, "vendor_id": 2}, {"item_id": 1390, "vendor_id": 2}]}),
+    # Silk scarf off the archived "Ties, Boxers & Socks" (51) onto Brand Q (9); Designer Outerwear's brand cleared.
+    ("reassign_items", {"items": [{"item_id": 1390, "vendor_id": 9}, {"item_id": 1465, "manufacturer_id": 0}]}),
     ("set_upcs", {"items": [{"item_id": 1345, "upc": "036000291452"}]}),  # a sample UPC with a valid check digit
     ("move_category", {"category_id": 84}),                 # Suits/Tuxedos to the top level
     ("adjust_stock", {"items": [{"item_id": 1644, "change": 1}], "reason": "Dry run: one found in the back"}),

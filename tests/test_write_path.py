@@ -79,7 +79,7 @@ def test_exactly_these_write_tools():
         "move_items_into_matrix", "rename_matrix_items", "assign_custom_skus", "archive_item", "create_items", "create_purchase_order",
         "remove_po_lines", "update_purchase_order", "split_po_costs", "update_po_lines", "set_vendor_numbers", "intake_invoice", "intake_invoices",
         "update_matrix", "create_vendor", "create_brand", "update_item_prices", "update_item_costs", "set_reorder_levels",
-        "archive_purchase_order", "correct_vendor_numbers", "update_vendor", "archive_vendor", "rename_brand",
+        "archive_purchase_order", "correct_vendor_numbers", "update_vendor", "archive_vendor", "archive_vendors", "rename_brand",
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",
         "archive_items", "settle_section"}
@@ -110,6 +110,7 @@ def test_deletes_are_limited_to_these():
                        # replace: a corrected document drops lines from the PO it was entered on
                        ("intake_invoice", r"OrderLine/\d+\.json"), ("intake_invoices", r"OrderLine/\d+\.json"),
                        ("archive_purchase_order", r"Order/\d+\.json"), ("archive_vendor", r"Vendor/\d+\.json"),
+                       ("archive_vendors", r"Vendor/\d+\.json"),
                        ("delete_category", r"Category/\d+\.json")}
     for path in ("ItemMatrix/7.json", "ItemAttributeSet/5.json", "Manufacturer/1.json", "Item.json", "OrderLine.json",
                  "Shop/1.json", "InventoryCount/1.json", "ItemShop/5.json"):

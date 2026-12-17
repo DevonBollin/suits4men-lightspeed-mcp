@@ -264,6 +264,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "correct_vendor_numbers": (ITEM_VENDOR_NUMBERS,),
     "update_vendor": (UPDATE_VENDOR,),
     "archive_vendor": (ARCHIVE_VENDOR,),
+    "archive_vendors": (ARCHIVE_VENDOR,),
     "rename_brand": (RENAME_BRAND,),
     "create_category": (NEW_CATEGORY,),
     "rename_category": (RENAME_CATEGORY,),

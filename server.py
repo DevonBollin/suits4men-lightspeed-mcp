@@ -1101,6 +1101,20 @@ def archive_vendor(
 
 
 @write_tool
+def archive_vendors(
+    vendor_ids: Annotated[list[int], Field(description="The vendors to archive (at most 700 per call).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """archive_vendor for many vendors in one approval, e.g. a supplier directory that was imported into
+    the vendor list. Same checks, read in batches: refuses the whole call if any vendor is archived or
+    missing, is the default vendor of an active item or matrix, or has an unfinished purchase order. A plan
+    of more than 40 vendors is sent in the background: the reply returns at once and the outcome goes to
+    state/archive_vendors result.json (progress in the write log). About 1.6 seconds per vendor."""
+    return run(lambda w: w.archive_vendors(vendor_ids, dry_run, confirm_code), writer)
+
+
+@write_tool
 def rename_brand(
     manufacturer_id: Annotated[int, Field(description="The brand (list_manufacturers).")],
     name: Annotated[str, Field(description="Its new name.")],
@@ -1249,7 +1263,7 @@ def update_matrix(
 class Reassignment(BaseModel):
     item_id: Annotated[int, Field(description="An item that is not in a matrix.")]
     vendor_id: Annotated[int | None, Field(description="New default vendor (list_vendors).")] = None
-    manufacturer_id: Annotated[int | None, Field(description="New brand (list_manufacturers).")] = None
+    manufacturer_id: Annotated[int | None, Field(description="New brand (list_manufacturers); 0 clears the brand.")] = None
     category_id: Annotated[int | None, Field(description="New category (list_categories).")] = None
 
 
