@@ -202,14 +202,16 @@ def test_different_company_names(name, existing):
 
 
 def test_server_marks_exactly_the_write_tools_as_writes():
-    """Every other tool is read-only, except take_snapshot, which only adds local files (GET only)."""
+    """Every other tool is read-only, except the ones that only add local files (GET only)."""
     import server
 
+    local_files = {"take_snapshot", "sales_report", "count_sheet", "queue_labels", "label_queue"}
     tools = asyncio.run(server.mcp.list_tools())
     not_read_only = {t.name for t in tools if not (t.annotations and t.annotations.read_only_hint)}
-    assert not_read_only == set(WRITE_ROUTES) | {"take_snapshot"}
-    snapshot_tool = next(t for t in tools if t.name == "take_snapshot")
-    assert snapshot_tool.annotations.destructive_hint is False
+    assert not_read_only == set(WRITE_ROUTES) | local_files
+    for t in tools:
+        if t.name in local_files:
+            assert t.annotations.destructive_hint is False
     writes = set(WRITE_ROUTES)
     for t in tools:
         if t.name in writes:

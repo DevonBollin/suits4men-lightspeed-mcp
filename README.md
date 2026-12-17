@@ -239,6 +239,11 @@ across several entries and switched over atomically. See
 | `compare_snapshots` | Lists snapshots and compares two (by default the two newest), field by field |
 | `match_invoice_lines` | Matches an invoice's or packing slip's lines to items: existing, new variant, new item, or unresolved (with candidates) |
 | `server_info` | What runs on this computer: version (branch and commit), computer, account, login permissions, write switch, writes logged, newest snapshot |
+| `sales_report` | Sales over whole months (a year or more): units, net sales, cost, margin by vendor, matrix, category, brand, item or month, with on hand, sell-through % and months of supply. Fetches a month at a time and saves finished months in `state\sales_months\`; a call that runs out of time says so, and the next call carries on |
+| `count_sheet` | Writes a CSV count sheet for a section (category, vendor, matrices, items) to `count_sheets\`: grouped by matrix, sorted by color, size and fit, OLD items to relabel last, a blank "counted" column |
+| `read_count_sheet` | Reads a filled-in count sheet back as `create_inventory_count` entries, 100 per call, and flags bad rows |
+| `queue_labels` | Adds labels to the relabeling queue (`state\label_queue.json`) from a PO, a count, a matrix or a list of items; OLD and archived items are skipped |
+| `label_queue` | Shows the queue, exports it to `labels\labels_<date>.csv` for the label printer's software (then moves it to history), or removes sources |
 
 ### Write tools
 
@@ -277,6 +282,7 @@ across several entries and switched over atomically. See
 | `adjust_stock` | `PUT Item/<id>.json` per item with one stock row: its `itemShopID` and the new `qoh` | Change stock without a reason, overwrite a sale made after the dry run, or (until a first change is checked) touch more than one item |
 | `set_item_tags` | `PUT Item/<id>.json` per item with its whole tag list, `{"Tags": {"tag": [...]}}` | Send anything but tags; (until a first tag write is checked) touch more than one item |
 | `create_inventory_count` | `POST InventoryCount.json` + one `POST InventoryCountItem.json` per counted item | **Reconcile** (the step that changes stock stays a click in Lightspeed) |
+| `settle_section` | For a counted section: before reconcile, one `POST InventoryCountItem.json` per OLD item that still has stock, counted at 0; after reconcile, `DELETE Item/<id>.json` for each OLD item the count settled at 0 (archive_item's checks) | Reconcile; archive an OLD item that wasn't in the count or still has stock; touch a matrix |
 | `create_attribute_set` / `update_attribute_set` | `POST`/`PUT ItemAttributeSet`: a set's name and its 1-3 attribute names (one is always Color) | Touch Lightspeed's built-in sets 1-4; remove, swap or move Color in a set that matrices use |
 | `reassign_items` | `PUT Item/<id>.json` per item: default vendor, brand and/or category, only what changes | Touch an item in a matrix (`update_matrix` does the whole matrix), or prices, cost, stock and vendor numbers |
 | `set_upcs` | `PUT Item/<id>.json` per item with only `upc`: the barcode number from its box or tag | Save a UPC that fails its check digit or is already on another item (archived ones too) |
@@ -441,6 +447,13 @@ each item and the total change. **Stock only changes when you reconcile the coun
 in Lightspeed**, and only for the items in it. Reconciling can't be undone except by
 adjusting each item, so it stays your click. Entries are recorded under employee
 `COUNT_EMPLOYEE_ID` in `lightspeed_mcp/config.py` (1, the employee all past counts used).
+
+A section is counted in this order: `count_sheet` → count into its "counted"
+column (every piece under its new item, relabeled) → `read_count_sheet` →
+`create_inventory_count` → `settle_section` (puts the section's OLD items in
+the count at 0) → reconcile in Lightspeed → `settle_section` again (archives
+the OLD items the count settled) → `queue_labels` with the count and
+`label_queue` export for the new labels.
 
 Not available through Lightspeed's API at all: creating or changing vendor
 returns (read-only), and special orders other than as a customer sale line (kept

@@ -833,3 +833,31 @@ tools the restructure needs. No real write was made.
   `employee:workbench` for the endpoints that answered 403. Untested until bootstrap.py is
   re-run as the owner. Not added: `admin*` (store settings, writable), `employee:all_read`
   (untested, not on the scopes page).
+
+## Sales by month, count sheets, settling a section, the label queue (2026-12-17)
+
+Devon asked for these after a gap review of the tools.
+
+- **sales_report** (`sales_months.py`): `get_sales_history` times out at 180/365 days (about 14,600 sale
+  lines a year plus the Sale lookups, at 1 request/s). This reads `Sale.json` one calendar month at a time:
+  `completeTime=><,<first moment>,<next month's first moment>` (the between operator works, checked live
+  2026-12-17), `completed=true`, `voided=false`, `archived=true`, `load_relations=["SaleLines"]` (lines come
+  nested, one as an object, several as a list). Months run in this computer's time zone. A month is saved to
+  `state/sales_months/YYYY-MM.json` once it ended 2 days ago and is never fetched again; the current month is
+  always read fresh. Each call fetches missing months newest first until 70 s are spent, then returns
+  `complete=false`; the next call carries on. Item details and on hand come from the newest complete snapshot
+  (11,288 active items on 2026-12-17: reading them live would take about 2 minutes); items newer than it are
+  read live. A sale counts in the month it was completed (get_sales_history uses the line's createTime).
+- **count_sheet / read_count_sheet** (`counts.py`): CSV in `count_sheets/` (not committed). OLD = description
+  ending "(OLD)". Sizes sort 40S < 40R < 40L < 42R, then letter sizes S..6XL.
+- **settle_section**: no direct stock change (adjust_stock has never been used live). Before the count is
+  reconciled it adds the section's OLD items with stock to the count at 0, so reconciling zeroes them as a
+  count; after it is reconciled (`reconciliation_success` / `reconciliation_done`) it archives OLD items that
+  were in the count and are at 0, with archive_item's checks. Routes: NEW_COUNT_ITEM and ARCHIVE_ITEM.
+- **Labels**: the API has no label printing: `DisplayTemplate/ItemLabel/<id>.json` and
+  `DisplayTemplate/Item/<id>.json?template=ItemLabel` both answer 404 "Control ... could not be found"
+  (2026-12-17). So `queue_labels` / `label_queue` keep a queue in `state/label_queue.json` and export
+  `labels/labels_<stamp>.csv` (barcode = custom SKU, else system SKU). Label stock and printer are still
+  unconfirmed (structure doc Q20).
+- Untested live until the server is restarted with this code: all of the above. The GET shapes were checked
+  with api_get.

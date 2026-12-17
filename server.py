@@ -25,7 +25,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
-from lightspeed_mcp import info, intake, snapshots
+from lightspeed_mcp import counts, info, intake, labels, snapshots
+from lightspeed_mcp import sales_months as sales_months_module
 from lightspeed_mcp.client import LightspeedClient, make_http
 from lightspeed_mcp.errors import LightspeedError, NotBootstrappedError
 from lightspeed_mcp.reader import PO_STATUSES, InventoryReader
@@ -53,7 +54,10 @@ mcp = MCPServer(
         "real write unless the user, in this chat, has approved that exact dry run; an approval covers one write "
         "only. Real writes are refused while the store owner has writes turned off. suggest_custom_skus gives "
         "unused SKUs, show_write_log lists what has been written, and take_snapshot / compare_snapshots save and "
-        "compare a read-only copy of the inventory data (good before and after a real write)."
+        "compare a read-only copy of the inventory data (good before and after a real write). sales_report covers a "
+        "year or more of sales a month at a time. For counting a section: count_sheet, read_count_sheet, "
+        "create_inventory_count, settle_section. For relabeling: queue_labels and label_queue (a CSV for the label "
+        "printer; the API can't print labels)."
     ),
 )
 
@@ -1279,6 +1283,145 @@ def set_upcs(
     another item (archived ones included). Warns when it replaces an item's UPC. New items get their
     UPC when created (add_matrix_variants, create_items, intake_invoice)."""
     return run(lambda w: w.set_upcs([i.model_dump() for i in items], dry_run, confirm_code), writer)
+
+
+# ---- sales by month, count sheets, settling a section, the label queue ------------------------------------
+
+_sales_months = None
+_labels = None
+_extras_lock = threading.Lock()
+
+
+def sales_months() -> sales_months_module.SalesMonths:
+    global _sales_months
+    read = reader()
+    with _extras_lock:
+        if _sales_months is None:
+            _sales_months = sales_months_module.SalesMonths(read.client)
+        return _sales_months
+
+
+def label_queue_store() -> labels.LabelQueue:
+    global _labels
+    read = reader()
+    with _extras_lock:
+        if _labels is None:
+            _labels = labels.LabelQueue(read)
+        return _labels
+
+
+@mcp.tool(annotations=LOCAL_FILES, structured_output=False)
+def sales_report(
+    months: Annotated[int, Field(description="Whole months back from now (1-36), e.g. 12 for a year.")] = 12,
+    group_by: Annotated[str, Field(description="vendor, matrix, category, brand, item or month.")] = "vendor",
+    include_current_month: Annotated[bool, Field(description="Also the current month to date.")] = True,
+    vendor: Annotated[str | None, Field(description="Only items from this default vendor (ID or name).")] = None,
+    category: Annotated[str | None, Field(description="Only items in this category (ID or path text); subcategories included.")] = None,
+    matrix_id: Annotated[int | None, Field(description="Only children of this matrix.")] = None,
+    limit: Annotated[int, Field(description="Maximum rows (1-500), biggest net sales first.")] = 50,
+) -> str:
+    """Sales over whole months, for periods get_sales_history can't fetch in one call (a year or
+    more): units sold and returned, net sales (after discounts, before tax), cost of goods and
+    margin, grouped by vendor, matrix, category, brand, item or month, with on hand, sell-through %
+    and months of supply. Reads one month of completed sales at a time and saves each finished month
+    on this computer (state/sales_months), so a month is fetched once. If a call runs out of time it
+    returns complete=false with the months still to fetch: call again with the same arguments until
+    complete=true. On hand comes from the newest snapshot (take_snapshot). GET only."""
+    return run(lambda r: sales_months_module.sales_report(r, sales_months(), months, group_by,
+                                                          include_current_month, vendor, category, matrix_id, limit))
+
+
+@mcp.tool(annotations=LOCAL_FILES, structured_output=False)
+def count_sheet(
+    name: Annotated[str, Field(description="The sheet's name, e.g. 'Caravelli suits'. The date is added.")],
+    category: Annotated[str | None, Field(description="Section by category (ID or path text); subcategories included.")] = None,
+    vendor: Annotated[str | None, Field(description="Section by default vendor (ID or name); with category, both must match.")] = None,
+    matrix_ids: Annotated[list[int] | None, Field(description="Also every item of these matrices.")] = None,
+    item_ids: Annotated[list[int] | None, Field(description="Also these items.")] = None,
+    include_zero: Annotated[bool, Field(description="List items with 0 on hand too (so every color/size/fit has a line to count into).")] = True,
+) -> str:
+    """Write a count sheet (CSV, opens in Excel) for one section of the store: every active item,
+    grouped by matrix and sorted by color, size (40S, 40R, 40L, 42R...) and fit, with on hand and a
+    blank 'counted' column, and the section's (OLD) items that still have stock listed last to be
+    relabeled. Saved under count_sheets/ in the project folder; returns the path and totals by
+    group. Read-only in Lightspeed. Next: read_count_sheet, create_inventory_count, reconcile in
+    Lightspeed, settle_section."""
+    return run(lambda r: counts.count_sheet(r, name, category, vendor, matrix_ids, item_ids, include_zero))
+
+
+@tool
+def read_count_sheet(
+    path: Annotated[str, Field(description="The filled-in sheet: the path count_sheet gave, or a file name in count_sheets/.")],
+) -> str:
+    """Read a filled-in count sheet back: every row with a number in 'counted' becomes an entry
+    for create_inventory_count, in chunks of 100 (enter the first with a name, the rest with its
+    count_id). Flags rows that aren't whole numbers, items listed twice, and OLD items counted
+    with stock. Reads the local file only."""
+    return run(lambda _: counts.read_count_sheet(path), local)
+
+
+@write_tool
+def settle_section(
+    count_id: Annotated[int, Field(description="The section's inventory count (inventory_counts lists them).")],
+    category: Annotated[str | None, Field(description="The section by category (ID or path text), as on its count sheet.")] = None,
+    vendor: Annotated[str | None, Field(description="The section by default vendor (ID or name).")] = None,
+    item_ids: Annotated[list[int] | None, Field(description="Also settle these items, OLD in name or not (e.g. brand generics being replaced).")] = None,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Settle a counted section's (OLD) items, in two steps on the section's inventory count.
+    Before the count is reconciled: add every OLD item that still has stock to the count at 0, so
+    reconciling in Lightspeed takes their stock off as part of the count (no direct stock change);
+    the dry run checks the section's total (on hand now vs counted on the new items). After the
+    count is reconciled: archive the OLD items it settled at 0 (each with archive_item's checks:
+    stock 0, on no open PO). Up to 100 items per call. It never reconciles: that stays in
+    Lightspeed. Never a matrix."""
+    return run(lambda w: counts.settle_section(w, count_id, category, vendor, item_ids, dry_run, confirm_code), writer)
+
+
+class LabelLine(BaseModel):
+    item_id: Annotated[int, Field(description="The item.")]
+    quantity: Annotated[int, Field(description="How many labels.")] = 1
+
+
+@mcp.tool(annotations=LOCAL_FILES, structured_output=False)
+def queue_labels(
+    order_id: Annotated[int | None, Field(description="A purchase order: label its lines.")] = None,
+    count_id: Annotated[int | None, Field(description="Or an inventory count: one label per counted piece (relabeling).")] = None,
+    matrix_id: Annotated[int | None, Field(description="Or a matrix: one label per piece on hand.")] = None,
+    items: Annotated[list[LabelLine] | None, Field(description="Or items with how many labels each.")] = None,
+    quantity_from: Annotated[str, Field(description="For a PO: 'received' (checked in + received, default) or 'ordered'.")] = "received",
+    name: Annotated[str | None, Field(description="For items: a name for this batch, e.g. 'Shirt wall'.")] = None,
+    replace: Annotated[bool, Field(description="Queue a source again that is already queued or was exported before.")] = False,
+) -> str:
+    """Add items to the relabeling queue on this computer: from one purchase order, inventory
+    count, matrix, or a list of items. OLD and archived items are skipped (their labels are being
+    replaced). The same PO, count or matrix is never queued twice unless replace=true. Lightspeed's
+    API can't print labels; label_queue exports the queue to a CSV for the label printer."""
+    return run(lambda _: label_queue_store().add(order_id, count_id, matrix_id,
+                                                 [i.model_dump() for i in items] if items else None,
+                                                 quantity_from, name, replace))
+
+
+@mcp.tool(annotations=LOCAL_FILES, structured_output=False)
+def label_queue(
+    action: Annotated[str, Field(description="show, export, remove (one source) or clear (everything queued).")] = "show",
+    source: Annotated[str | None, Field(description="With remove: the source as 'show' lists it, e.g. 'PO 1391 (received)'.")] = None,
+    one_row_per_label: Annotated[bool, Field(description="With export: repeat each item's row once per label (for software without a copies column).")] = False,
+) -> str:
+    """The relabeling queue. show: what is queued, by source, and recent exports. export: add up
+    every queued source per item and write labels/labels_<date>.csv in the project folder (barcode =
+    custom SKU, description, brand, color, size, fit, price, quantity), for DYMO Connect,
+    ZebraDesigner or a mail merge, then move those sources to the history. remove / clear: take
+    sources off the queue. Local files only; prices and SKUs are read fresh from Lightspeed."""
+    action = (action or "show").strip().lower()
+    if action == "show":
+        return run(lambda _: label_queue_store().show())
+    if action == "export":
+        return run(lambda _: label_queue_store().export(one_row_per_label))
+    if action in ("remove", "clear"):
+        return run(lambda _: label_queue_store().remove(source, everything=action == "clear"))
+    raise ToolError("action must be show, export, remove or clear.")
 
 
 if __name__ == "__main__":

@@ -277,6 +277,8 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "adjust_stock": (ITEM_STOCK,),
     "set_item_tags": (ITEM_TAGS,),
     "archive_items": (ARCHIVE_ITEM,),
+    # A counted section's OLD items: added to its count at 0 (before reconcile), then archived (after).
+    "settle_section": (NEW_COUNT_ITEM, ARCHIVE_ITEM),
 }
 
 

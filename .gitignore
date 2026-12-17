@@ -12,3 +12,7 @@ backups/
 
 # Config backups made by install_claude_desktop.py
 *.bak-*
+
+# Count sheets and label files made by the count_sheet and label_queue tools (stock levels; kept local)
+count_sheets/
+labels/

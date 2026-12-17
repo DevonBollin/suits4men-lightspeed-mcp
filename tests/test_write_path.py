@@ -82,7 +82,7 @@ def test_exactly_these_write_tools():
         "archive_purchase_order", "correct_vendor_numbers", "update_vendor", "archive_vendor", "rename_brand",
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",
-        "archive_items"}
+        "archive_items", "settle_section"}
 
 
 def test_attribute_sets_send_names_only_and_are_never_deleted():
@@ -104,6 +104,8 @@ def test_deletes_are_limited_to_these():
     """Archive one item, PO or vendor; remove a PO line; delete an empty category. Nothing else."""
     deletes = {(tool, r.path.pattern) for tool, r in all_routes() if r.method == "DELETE"}
     assert deletes == {("archive_item", r"Item/\d+\.json"), ("archive_items", r"Item/\d+\.json"),
+                       # a counted section's OLD items, once the count has settled them at 0
+                       ("settle_section", r"Item/\d+\.json"),
                        ("remove_po_lines", r"OrderLine/\d+\.json"),
                        # replace: a corrected document drops lines from the PO it was entered on
                        ("intake_invoice", r"OrderLine/\d+\.json"), ("intake_invoices", r"OrderLine/\d+\.json"),
@@ -188,7 +190,7 @@ def only_route(tool):
 
 def test_the_only_delete_archives_one_item():
     deletes = [(tool, r) for tool, r in all_routes() if r.method == "DELETE" and r.path.fullmatch("Item/1345.json")]
-    assert [tool for tool, _ in deletes] == ["archive_item", "archive_items"]
+    assert [tool for tool, _ in deletes] == ["archive_item", "archive_items", "settle_section"]
     route = only_route("archive_item")
     assert route.fields == frozenset()
     for path in ("Item.json", "ItemMatrix/7.json", "OrderLine/1.json", "Order/853.json", "Item/1345/Image.json"):
