@@ -170,6 +170,9 @@ UPDATE_ATTRIBUTE_SET = Route("PUT", re.compile(r"ItemAttributeSet/\d+\.json"), A
 NEW_COUNT = Route("POST", re.compile(r"InventoryCount\.json"), frozenset({"name", "shopID"}))
 NEW_COUNT_ITEM = Route("POST", re.compile(r"InventoryCountItem\.json"),
                        frozenset({"inventoryCountID", "itemID", "qty", "employeeID"}))
+# A recount on a count awaiting reconciliation: an entry's quantity, or an entry dropped (repeated or wrong item).
+UPDATE_COUNT_ITEM = Route("PUT", re.compile(r"InventoryCountItem/\d+\.json"), frozenset({"qty", "employeeID"}))
+DELETE_COUNT_ITEM = Route("DELETE", re.compile(r"InventoryCountItem/\d+\.json"), frozenset())
 # Lightspeed archives a PO on DELETE. Only POs with nothing received (archive_purchase_order checks).
 ARCHIVE_ORDER = Route("DELETE", re.compile(r"Order/\d+\.json"), frozenset())
 # A new item outside any matrix (shirts, ties, shoes): no itemMatrixID, no ItemAttributes.
@@ -276,7 +279,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "create_category": (NEW_CATEGORY,),
     "rename_category": (RENAME_CATEGORY,),
     "delete_category": (DELETE_CATEGORY,),
-    "create_inventory_count": (NEW_COUNT, NEW_COUNT_ITEM),
+    "create_inventory_count": (NEW_COUNT, NEW_COUNT_ITEM, UPDATE_COUNT_ITEM, DELETE_COUNT_ITEM),
     "create_attribute_set": (NEW_ATTRIBUTE_SET,),
     "update_attribute_set": (UPDATE_ATTRIBUTE_SET,),
     "reassign_items": (ITEM_VENDOR_BRAND_CATEGORY,),
@@ -336,6 +339,25 @@ class WriteLog:
                 if line.strip():
                     log.warning("Skipped an unreadable line in %s.", self.path)
         return found
+
+
+def direct_stock_changes(write_log: WriteLog) -> list[dict]:
+    """adjust_stock's changes that Lightspeed accepted: item, time, units and the reason given, so the
+    item's stock history (which can't hold a note) can show why."""
+    done = {e.get("write_id") for e in write_log.entries() if e.get("event") == "done"}
+    changes = []
+    for e in write_log.entries():
+        before = e.get("before") or {}
+        if e.get("tool") != "adjust_stock" or e.get("event") != "sending" or e.get("write_id") not in done:
+            continue
+        try:
+            row = e["payload"]["ItemShops"]["ItemShop"][0]
+            delta = int(row["qoh"]) - int(before["qoh"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        changes.append({"item_id": str(before.get("itemID")), "time": e.get("time"), "qoh_change": delta,
+                        "reason": before.get("reason")})
+    return changes
 
 
 def write_log_report(switch: WriteSwitch, write_log: WriteLog, limit: int = 20) -> dict:

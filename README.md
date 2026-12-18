@@ -285,7 +285,7 @@ across several entries and switched over atomically. See
 | `move_category` | `PUT Category/<id>.json`: new parent and path; its items and matrices move with it | Move one with subcategories (rebuild a branch leaf by leaf), or rename it |
 | `adjust_stock` | `PUT Item/<id>.json` per item with one stock row: its `itemShopID` and the new `qoh` | Change stock without a reason, overwrite a sale made after the dry run, or (until a first change is checked) touch more than one item |
 | `set_item_tags` | `PUT Item/<id>.json` per item with its whole tag list, `{"Tags": {"tag": [...]}}` | Send anything but tags; (until a first tag write is checked) touch more than one item |
-| `create_inventory_count` | `POST InventoryCount.json` + one `POST InventoryCountItem.json` per counted item | **Reconcile** (the step that changes stock stays a click in Lightspeed) |
+| `create_inventory_count` | `POST InventoryCount.json` + one `POST InventoryCountItem.json` per counted item; for a recount `PUT InventoryCountItem/<id>.json` (qty, employee) and `DELETE` of repeated or mistaken entries on a count awaiting reconciliation | Touch a reconciled count; **Reconcile** (the step that changes stock stays a click in Lightspeed) |
 | `settle_section` | For a counted section: before reconcile, one `POST InventoryCountItem.json` per OLD item that still has stock, counted at 0; after reconcile, `DELETE Item/<id>.json` for each OLD item the count settled at 0 (archive_item's checks) | Reconcile; archive an OLD item that wasn't in the count or still has stock; touch a matrix |
 | `create_attribute_set` / `update_attribute_set` | `POST`/`PUT ItemAttributeSet`: a set's name and its 1-3 attribute names (one is always Color) | Touch Lightspeed's built-in sets 1-4; remove, swap or move Color in a set that matrices use |
 | `reassign_items` | `PUT Item/<id>.json` per item: default vendor, brand (0 clears it) and/or category, only what changes | Touch an item in a matrix (`update_matrix` does the whole matrix), or prices, cost, stock and vendor numbers |
@@ -408,24 +408,29 @@ one item only.
 
 #### Changing stock
 
-`adjust_stock` changes stock on hand directly, for what no purchase order or
-count covers: breaking a suit (the suit −1, the leftover pants or jacket +1 in
-its separates matrix), settling an old placeholder to 0 so it can be archived,
-or correcting a miscount. Each item takes a `change` (−1, +1) or a `set_to`
-(0), and every call takes a reason, which is kept in the write log with the
-stock as it was.
+Stock is corrected by one of two paths, picked case by case:
+
+- **The count path** (`create_inventory_count`, below) for hard counts of the store or a section: the
+  changes show in Lightspeed under Inventory Counts with expected vs counted, and stock changes when you
+  reconcile.
+- **The direct path** (`adjust_stock`) for one-offs: an item or a few off by a couple of units, breaking a
+  suit (the suit −1, the leftover pants or jacket +1 in its separates matrix), or settling an old
+  placeholder to 0 so it can be archived. Each item takes a `change` (−2, +1) or a `set_to` (0), and every
+  call takes a reason, which is kept in the write log with the stock as it was.
+
+About the direct path:
 
 - Lightspeed takes the new quantity itself, not a change, so the dry run reads
   each item's stock and shows now → new. If anything sells before you approve,
   the confirm code no longer matches and the call is refused: run the dry run
   again.
-- No purchase order or count is recorded. Stock added this way gets its cost
+- No purchase order or count is recorded. Lightspeed's inventory log has no note field in the API, so the
+  change shows there as `BusinessProcessAddInventory` / `BusinessProcessRemoveInventory`;
+  `get_stock_history` shows the reason from the write log beside it. Stock added this way gets its cost
   from Lightspeed's **Cost control** setting (default or average cost), so goods
   bought from a vendor still go through `intake_invoice`.
-- This isn't in Lightspeed's current endpoint docs (their developer forum and
-  Cost control help describe it), so it moves **one item per call until a first
-  change has been done and checked**: take a snapshot before, then compare and
-  look at the item's stock history.
+- First used live 2026-12-18 (belts 1380 and 13226): Lightspeed logged it as `BusinessProcessAddInventory`
+  and left the average cost alone.
 
 #### Tags
 
@@ -446,15 +451,21 @@ Re-authorize).
 #### Inventory counts
 
 `create_inventory_count` records counted quantities (a new count, or more items
-on one still awaiting reconciliation); the dry run shows on-hand vs counted for
-each item and the total change. **Stock only changes when you reconcile the count
+on one still awaiting reconciliation), from a list of items or straight from a
+filled-in count sheet (`sheet`, 100 rows per call; call again with the
+`count_id` and it skips rows already entered). `replace_existing` corrects a
+recount (the item's entry is set to the new total, repeats dropped) and
+`remove_item_ids` takes out an item entered by mistake. The dry run shows on-hand
+vs counted for each item and the total change; `inventory_counts` shows expected
+vs counted afterwards. Reconcile soon after counting: a sale in between is taken
+off the counted quantity. **Stock only changes when you reconcile the count
 in Lightspeed**, and only for the items in it. Reconciling can't be undone except by
 adjusting each item, so it stays your click. Entries are recorded under employee
 `COUNT_EMPLOYEE_ID` in `lightspeed_mcp/config.py` (1, the employee all past counts used).
 
 A section is counted in this order: `count_sheet` → count into its "counted"
-column (every piece under its new item, relabeled) → `read_count_sheet` →
-`create_inventory_count` → `settle_section` (puts the section's OLD items in
+column (every piece under its new item, relabeled) → `read_count_sheet` (checks it) →
+`create_inventory_count(sheet=...)` → `settle_section` (puts the section's OLD items in
 the count at 0) → reconcile in Lightspeed → `settle_section` again (archives
 the OLD items the count settled) → `queue_labels` with the count and
 `label_queue` export for the new labels.

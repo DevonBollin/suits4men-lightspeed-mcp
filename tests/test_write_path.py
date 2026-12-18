@@ -102,7 +102,7 @@ def test_vendors_and_brands_send_only_names_and_brands_are_never_deleted():
 
 
 def test_deletes_are_limited_to_these():
-    """Archive one item, PO or vendor; remove a PO line; delete an empty category. Nothing else."""
+    """Archive one item, PO or vendor; remove a PO line; delete an empty category; drop a count entry. Nothing else."""
     deletes = {(tool, r.path.pattern) for tool, r in all_routes() if r.method == "DELETE"}
     assert deletes == {("archive_item", r"Item/\d+\.json"), ("archive_items", r"Item/\d+\.json"),
                        # a counted section's OLD items, once the count has settled them at 0
@@ -112,7 +112,9 @@ def test_deletes_are_limited_to_these():
                        ("intake_invoice", r"OrderLine/\d+\.json"), ("intake_invoices", r"OrderLine/\d+\.json"),
                        ("archive_purchase_order", r"Order/\d+\.json"), ("archive_vendor", r"Vendor/\d+\.json"),
                        ("archive_vendors", r"Vendor/\d+\.json"),
-                       ("delete_category", r"Category/\d+\.json")}
+                       ("delete_category", r"Category/\d+\.json"),
+                       # a recount: a repeated or mistaken entry on a count awaiting reconciliation
+                       ("create_inventory_count", r"InventoryCountItem/\d+\.json")}
     for path in ("ItemMatrix/7.json", "ItemAttributeSet/5.json", "Manufacturer/1.json", "Item.json", "OrderLine.json",
                  "Shop/1.json", "InventoryCount/1.json", "ItemShop/5.json"):
         assert not any(r.method == "DELETE" and r.path.fullmatch(path) for _, r in all_routes())

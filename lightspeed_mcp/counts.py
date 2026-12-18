@@ -204,7 +204,7 @@ def count_sheet(reader, name: str, category: str | None = None, vendor: str | No
         "old_units": sum(fmt.total_qoh(i) or 0 for i in old),
         "groups": {"columns": ["group", "items", "on_hand"], "rows": [[g, v[0], v[1]] for g, v in groups.items()]},
         "next": ("Count into the 'counted' column (every piece under its new item; blank = not counted). Then "
-                 "read_count_sheet turns the sheet into create_inventory_count entries. After the count is "
+                 "create_inventory_count(sheet=...) enters it on a Lightspeed count. After the count is "
                  "reconciled in Lightspeed, settle_section zeroes and archives the OLD items."),
     }
 
@@ -248,8 +248,9 @@ def read_count_sheet(path: str, sheet_dir: Path = SHEET_DIR) -> dict:
         result["old_items_counted"] = old_counted
         result["old_note"] = ("These OLD items were counted with stock. Relabel those pieces to their new items and "
                               "count them there; an OLD item kept above 0 can't be archived.")
-    result["next"] = ("Enter each chunk with create_inventory_count (the first with a name, the rest with its "
-                      "count_id), after the user approves each dry run.")
+    result["next"] = ("Enter the sheet with create_inventory_count(sheet=<this file>, name=...) after the user "
+                      "approves the dry run; it enters 100 rows per call, so call again with the new count's "
+                      "count_id until it says the sheet is finished. (Or enter each chunk as items.)")
     return result
 
 

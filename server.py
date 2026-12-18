@@ -18,6 +18,7 @@ import json
 import logging
 import sys
 import threading
+from pathlib import Path
 from typing import Annotated
 
 from mcp.server import MCPServer
@@ -32,7 +33,7 @@ from lightspeed_mcp.errors import LightspeedError, NotBootstrappedError
 from lightspeed_mcp.reader import PO_STATUSES, InventoryReader
 from lightspeed_mcp.secret_store import SecretStore
 from lightspeed_mcp.tokens import TokenManager
-from lightspeed_mcp.write_path import WriteClient, WriteLog, WriteSwitch, write_log_report
+from lightspeed_mcp.write_path import WriteClient, WriteLog, WriteSwitch, direct_stock_changes, write_log_report
 from lightspeed_mcp.writer import InventoryWriter
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -302,9 +303,11 @@ def get_stock_history(
     """Every change to quantity on hand (sales, PO check-ins, counts, returns, manual
     adjustments, negative-stock auto-fixes), newest first, with a summary by reason and how
     many changes pushed stock negative. With no item, SKU or matrix: a store-wide summary and
-    the items that went negative most often. Reads the whole store's log for the period
+    the items that went negative most often. A change made with adjust_stock carries its reason
+    (from this computer's write log) as a note. Reads the whole store's log for the period
     (about 1,300 entries per 30 days), so long periods take a while."""
-    return run(lambda r: r.get_stock_history(item_id, sku, matrix_id, days, limit))
+    return run(lambda r: r.get_stock_history(item_id, sku, matrix_id, days, limit,
+                                             direct_stock_changes(WriteLog())))
 
 
 @tool
@@ -1239,13 +1242,17 @@ def adjust_stock(
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:
-    """Change items' stock on hand directly, when no purchase order or count fits: breaking a suit
-    (suit -1, the leftover piece +1 in its separates matrix), settling an old placeholder to 0 before
-    archiving it, or correcting a miscount. The dry run shows each item's stock now -> new. Lightspeed
-    takes the new quantity itself, so if anything sells between the dry run and the approval, the
-    call is refused: run the dry run again. No PO is recorded and added stock gets its cost from
-    Lightspeed's Cost control setting, so goods bought from a vendor go through intake_invoice instead.
-    One item per call until a first change has been done and checked."""
+    """The direct path, for one-off stock corrections: add or take off units on an item or a few
+    (e.g. 'Belt (Standard) -2, found damaged'), set one item to a quantity, break a suit (suit -1, the
+    leftover piece +1 in its separates matrix), or settle an old placeholder to 0 before archiving it.
+    For a hard count of a section or the store, use create_inventory_count (the count path) so the
+    changes show under Inventory Counts; the user and Claude pick whichever fits. The dry run shows each
+    item's stock now -> new; the reason is kept in this computer's write log (show_write_log).
+    Lightspeed's inventory log can't take a note through the API: these show in the item's history as
+    BusinessProcessAddInventory / BusinessProcessRemoveInventory, and get_stock_history matches them to
+    the reason. Lightspeed takes the new quantity itself, so if anything sells between the dry run and
+    the approval, the call is refused: run the dry run again. No PO is recorded and added stock gets its
+    cost from Lightspeed's Cost control setting, so goods bought from a vendor go through intake_invoice."""
     return run(lambda w: w.adjust_stock([i.model_dump() for i in items], reason, dry_run, confirm_code), writer)
 
 
@@ -1277,17 +1284,37 @@ class CountedItem(BaseModel):
 
 @write_tool
 def create_inventory_count(
-    items: Annotated[list[CountedItem], Field(description="Each counted item once, with its total (max 100).")],
+    items: Annotated[list[CountedItem] | None, Field(description="Each counted item once, with its total (max 100). Leave empty with sheet.")] = None,
     name: Annotated[str | None, Field(description="Name for a new count, e.g. 'Neck ties 2026-10-27'.")] = None,
     count_id: Annotated[int | None, Field(description="Instead of name: add to this count (not yet reconciled).")] = None,
+    sheet: Annotated[str | None, Field(description="Instead of items: a filled-in count sheet (the path count_sheet gave, or a file name in count_sheets/). Enters up to 100 rows per call; call again with the count_id to carry on.")] = None,
+    replace_existing: Annotated[bool, Field(description="With count_id: an item already in the count gets its entry set to the new total (a recount) instead of a refusal.")] = False,
+    remove_item_ids: Annotated[list[int] | None, Field(description="With count_id: take these items out of the count (entered by mistake).")] = None,
     dry_run: DryRun = True,
     confirm_code: ConfirmCode = None,
 ) -> str:
-    """Record an inventory count: create it (or add to one awaiting reconciliation) with each item's
-    counted quantity. The dry run shows on-hand vs counted per item. Stock changes ONLY when the
-    user reconciles the count in Lightspeed; this server never reconciles. Tell the user."""
-    return run(lambda w: w.create_inventory_count(name, [i.model_dump() for i in items], count_id, dry_run,
-                                                  confirm_code), writer)
+    """The count path, for hard counts of the store (a section, a wall, a whole category): record an
+    inventory count in Lightspeed with each item's counted quantity, so the stock changes show under
+    Inventory Counts with expected vs counted when the user reconciles. Create a count (name) or add to
+    one awaiting reconciliation (count_id); from a list of items or straight from a filled-in count
+    sheet. replace_existing corrects a recount; remove_item_ids takes out an item entered by mistake.
+    The dry run shows on hand vs counted per item and the net change. Stock changes ONLY when the user
+    reconciles the count in Lightspeed; this server never reconciles. Tell the user, and to reconcile
+    soon after counting (a sale in between is taken off the counted quantity). inventory_counts shows the
+    differences afterwards. For a one-off correction of an item or two (+/- a few), adjust_stock is the
+    other path."""
+    entries = [i.model_dump() for i in items] if items else []
+    sheet_label = None
+    if sheet:
+        if entries:
+            raise ToolError("Give either items or sheet, not both.")
+        read = counts.read_count_sheet(sheet)
+        if read.get("problems"):
+            raise ToolError("Refused: fix these rows on the sheet first: " + "; ".join(read["problems"]))
+        entries = [e for chunk in read["entries"] for e in chunk]
+        sheet_label = Path(read["file"]).name
+    return run(lambda w: w.create_inventory_count(name, entries, count_id, dry_run, confirm_code, replace_existing,
+                                                  remove_item_ids, sheet_label), writer)
 
 
 @write_tool

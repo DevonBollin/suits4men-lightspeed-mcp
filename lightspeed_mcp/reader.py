@@ -136,6 +136,31 @@ def check_api_get_request(path: str, params: dict[str, str]) -> None:
         )
 
 
+def _when(value) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else None
+
+
+def match_direct_change(entry: dict, changes: list[dict]) -> dict | None:
+    """The adjust_stock change (from the write log) behind an InventoryLog entry: same item, same units,
+    a BusinessProcess reason, logged within 10 minutes."""
+    if not (fmt.text(entry.get("reason")) or "").lower().startswith("businessprocess"):
+        return None
+    logged = _when(entry.get("createTime"))
+    if logged is None:
+        return None
+    for change in changes:
+        sent = _when(change.get("time"))
+        if (sent is not None and str(change.get("item_id")) == str(entry.get("itemID"))
+                and change.get("qoh_change") == fmt.integer(entry.get("qohChange"))
+                and abs((logged - sent).total_seconds()) <= 600):
+            return change
+    return None
+
+
 class InventoryReader:
     def __init__(self, client: LightspeedClient, now=time.monotonic):
         self.client = client
@@ -588,8 +613,12 @@ class InventoryReader:
         matrix_id: int | None = None,
         days: int = 30,
         limit: int = 100,
+        direct_changes: list[dict] | None = None,
     ) -> dict:
         """Every change to quantity on hand in the last `days` days.
+
+        direct_changes: adjust_stock's changes from the write log ({item_id, time, qoh_change, reason});
+        a BusinessProcess entry for the same item and units within 10 minutes gets the reason as its note.
 
         InventoryLog ignores itemID (and every other filter except createTime
         and inventoryLogID; see NOTES.md), so this reads the whole store's log
@@ -621,8 +650,13 @@ class InventoryReader:
         if targets:
             sets = self.attribute_sets()
             entries = []
+            unused = list(direct_changes or [])
             for entry in logs[: max(1, min(int(limit), 1000))]:
                 row = fmt.inventory_log_entry(entry)
+                match = match_direct_change(entry, unused)
+                if match is not None:
+                    unused.remove(match)
+                    row["note"] = f"adjust_stock: {match.get('reason')}"
                 if len(targets) > 1:  # matrix: say which child
                     row = {"item": fmt.item_ref(targets.get(str(entry.get("itemID"))), sets), **row}
                 entries.append(row)

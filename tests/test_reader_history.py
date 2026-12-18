@@ -200,3 +200,26 @@ def test_special_orders_read_item_through_sale_line():
     assert order["status"] == "Not Ordered"
     assert order["item"]["description"] == "Caravelli Black 42R Slim"
     assert "order_line_id" not in order  # 0 means none
+
+
+def test_direct_stock_changes_carry_their_reason_into_stock_history(tmp_path):
+    from lightspeed_mcp.reader import match_direct_change
+    from lightspeed_mcp.write_path import WriteLog, direct_stock_changes
+
+    log = WriteLog(tmp_path / "write_log.jsonl")
+    sent = {"write_id": "a1", "tool": "adjust_stock", "event": "sending",
+            "payload": {"ItemShops": {"ItemShop": [{"itemShopID": "9", "qoh": "80"}]}},
+            "before": {"itemID": "1380", "qoh": "2", "reason": "Hard count of leather belts"}}
+    log.append(sent)
+    log.append({"write_id": "a1", "tool": "adjust_stock", "event": "done", "status": 200})
+    log.append({**sent, "write_id": "b2"})                      # never came back done
+    [change] = direct_stock_changes(log)
+    assert (change["item_id"], change["qoh_change"], change["reason"]) == ("1380", 78, "Hard count of leather belts")
+
+    change["time"] = "2026-12-18T13:20:05-06:00"
+    entry = {"itemID": "1380", "qohChange": "78", "reason": "businessProcessAddInventory",
+             "createTime": "2026-12-18T19:21:00+00:00"}
+    assert match_direct_change(entry, [change]) is change
+    assert match_direct_change({**entry, "qohChange": "77"}, [change]) is None
+    assert match_direct_change({**entry, "reason": "RemoveForTransaction"}, [change]) is None
+    assert match_direct_change({**entry, "createTime": "2026-12-18T20:00:00+00:00"}, [change]) is None

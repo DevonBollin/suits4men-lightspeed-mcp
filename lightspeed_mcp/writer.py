@@ -4122,20 +4122,36 @@ class InventoryWriter:
     # ---- 20. inventory counts (reconciling stays a click in Lightspeed) -------------------------------------------
 
     def create_inventory_count(self, name: str | None, items: list[dict], count_id: int | None = None,
-                               dry_run: bool = True, confirm_code: str | None = None) -> dict:
+                               dry_run: bool = True, confirm_code: str | None = None, replace_existing: bool = False,
+                               remove_item_ids: list[int] | None = None, sheet: str | None = None) -> dict:
         """Lightspeed's count flow: create the count, add each counted item with its quantity, then
-        reconcile. Stock only changes on reconcile, and that is never sent from here."""
+        reconcile. Stock only changes on reconcile, and that is never sent from here.
+
+        replace_existing: an item already in the count gets its entry set to the new total (PUT), and any
+        further entries for it are deleted, instead of a refusal (a recount). remove_item_ids: take items
+        out of the count (DELETE their entries). sheet: the entries come from a count sheet; items already
+        in the count at the same quantity are skipped and the next 100 are entered, so calling again with
+        the count_id carries on until the sheet is in."""
 
         def build() -> Plan:
-            if not items:
-                raise RuleViolation("Refused: give at least one counted item.")
-            if len(items) > MAX_REQUESTS_PER_CALL:
-                raise RuleViolation(f"Refused: {len(items)} items; the limit is {MAX_REQUESTS_PER_CALL} per call.")
+            removing = [str(int(i)) for i in (remove_item_ids or [])]
+            if not items and not removing:
+                raise RuleViolation("Refused: give at least one counted item." if sheet is None else
+                                    "Refused: the sheet has no counted rows (fill in the 'counted' column).")
+            if removing and count_id is None:
+                raise RuleViolation("Refused: remove_item_ids needs the count_id they are in.")
             ids = [str(int(entry.get("item_id"))) for entry in items]
             if len(set(ids)) != len(ids):
                 raise RuleViolation("Refused: the same item is listed twice. Lightspeed adds repeated entries "
                                     "together, so give each item once with its total.")
+            both = set(ids) & set(removing)
+            if both:
+                raise RuleViolation(f"Refused: item(s) {', '.join(sorted(both))} are both counted and removed.")
+            if sheet is None and len(ids) + len(removing) > MAX_REQUESTS_PER_CALL:
+                raise RuleViolation(f"Refused: {len(ids) + len(removing)} items; the limit is "
+                                    f"{MAX_REQUESTS_PER_CALL} per call.")
             requests: list[PlannedRequest] = []
+            entries: dict[str, list[dict]] = {}  # item -> its entries already in the count
             if count_id is not None:
                 count = self._get_record(f"InventoryCount/{int(count_id)}.json", "InventoryCount")
                 if count is None or fmt.flag(count.get("archived")):
@@ -4145,45 +4161,105 @@ class InventoryWriter:
                     raise RuleViolation(f"Refused: inventory count {count_id} is already reconciled "
                                         f"({count.get('reconcileStatus')}); start a new count instead.")
                 already, _ = self.client.get_all("InventoryCountItem.json", {"inventoryCountID": str(int(count_id))})
-                counted = {str(r.get("itemID")) for r in already}
-                again = [i for i in ids if i in counted]
-                if again:
-                    raise RuleViolation(f"Refused: item(s) {', '.join(again)} are already in count {count_id}; another "
-                                        "entry would be added to the first.")
+                for row in sorted(already, key=lambda r: fmt.integer(r.get("inventoryCountItemID")) or 0):
+                    entries.setdefault(str(row.get("itemID")), []).append(row)
                 count_ref, count_text = str(int(count_id)), f"inventory count {count_id}"
             else:
                 count_name = rules.check_record_name(name, "inventory count")
                 requests.append(PlannedRequest(f"create inventory count '{count_name}'", "POST", "InventoryCount.json",
                                                {"name": count_name, "shopID": self._single_shop()}, creates="count"))
                 count_ref, count_text = new_ref("count"), f"the new inventory count '{count_name}'"
-            found = self._items_by_id(ids)
-            lines = []
+
+            def entered(item_id: str) -> int:
+                return sum(fmt.integer(r.get("qty")) or 0 for r in entries.get(item_id, []))
+
+            counted: dict[str, int] = {}
             for entry, item_id in zip(items, ids):
+                try:
+                    qty = int(entry.get("counted"))
+                except (TypeError, ValueError):
+                    raise RuleViolation(f"Refused: the count for item {item_id} is not a whole number.") from None
+                if qty < 0 or qty != float(entry.get("counted")):
+                    raise RuleViolation(f"Refused: the count for item {item_id} must be a whole number of 0 or more.")
+                counted[item_id] = qty
+            skipped = left = 0
+            if sheet is not None:
+                # Resume a sheet: rows already in the count at the same total are done.
+                todo = [i for i in ids if not (i in entries and entered(i) == counted[i])]
+                skipped = len(ids) - len(todo)
+                room = MAX_REQUESTS_PER_CALL - len(removing)
+                todo, left = todo[:room], max(0, len(todo) - room)
+                if not todo and not removing:
+                    raise RuleViolation(f"Nothing to enter: all {len(ids)} counted rows of the sheet are already in "
+                                        f"{count_text} at the same quantities. Check the differences with "
+                                        "inventory_counts, then reconcile in Lightspeed.")
+                ids = todo
+            again = [i for i in ids if i in entries]
+            if again and not replace_existing:
+                raise RuleViolation(f"Refused: item(s) {', '.join(again)} are already in count {count_id}; another "
+                                    "entry would be added to the first. To correct a recount, call again with "
+                                    "replace_existing=true (the entry is set to the new total).")
+            found = self._items_by_id(ids + removing)
+            lines, basis = [], {}
+            change = 0
+            for item_id in ids:
                 item = found.get(item_id)
                 if item is None:
                     raise RuleViolation(f"Refused: item {item_id} was not found.")
                 if fmt.flag(item.get("archived")):
                     raise RuleViolation(f"Refused: {item_label(item)} is archived.")
-                try:
-                    qty = int(entry.get("counted"))
-                except (TypeError, ValueError):
-                    raise RuleViolation(f"Refused: the count for {item_label(item)} is not a whole number.") from None
-                if qty < 0 or qty != float(entry.get("counted")):
-                    raise RuleViolation(f"Refused: the count for {item_label(item)} must be a whole number of 0 or more.")
-                qoh = fmt.total_qoh(item) or 0
-                lines.append(f"{item_label(item)}: on hand {qoh}, counted {qty} ({qty - qoh:+d})")
-                requests.append(PlannedRequest(f"count {qty} x {item_label(item)} (on hand now {qoh})", "POST",
-                                               "InventoryCountItem.json",
-                                               {"inventoryCountID": count_ref, "itemID": item_id, "qty": str(qty),
-                                                "employeeID": COUNT_EMPLOYEE_ID}))
-            change = sum(int(r.body["qty"]) for r in requests if r.path == "InventoryCountItem.json") - sum(
-                fmt.total_qoh(found[i]) or 0 for i in ids)
-            summary = (f"Record {len(ids)} counted item(s) on {count_text} (employee {COUNT_EMPLOYEE_ID}). If reconciled "
-                       f"as is, stock would change by {change:+d} unit(s) in total. Nothing changes stock now.")
-            after = ("Stock does NOT change until the count is reconciled. In Lightspeed, open the count, check the "
-                     "differences, and reconcile it there. Items not in the count are not adjusted. Reconciling can't "
-                     "be undone except by adjusting each item.")
-            return Plan("create_inventory_count", summary, requests, lines, after)
+                qty, qoh = counted[item_id], fmt.total_qoh(item) or 0
+                change += qty - qoh
+                existing = entries.get(item_id, [])
+                if existing:
+                    first, extra = existing[0], existing[1:]
+                    was = entered(item_id)
+                    basis[item_id] = [[str(r.get("inventoryCountItemID")), str(r.get("qty"))] for r in existing]
+                    lines.append(f"{item_label(item)}: on hand {qoh}, recounted {qty} (was entered as {was}) "
+                                 f"({qty - qoh:+d})")
+                    if was == qty and not extra:
+                        raise RuleViolation(f"Refused: {item_label(item)} is already in count {count_id} at {qty}.")
+                    requests.append(PlannedRequest(
+                        f"recount {item_label(item)}: entry {was} -> {qty} (on hand now {qoh})", "PUT",
+                        f"InventoryCountItem/{int(first.get('inventoryCountItemID'))}.json",
+                        {"qty": str(qty), "employeeID": COUNT_EMPLOYEE_ID}, before=dict(first)))
+                    for row in extra:
+                        requests.append(PlannedRequest(
+                            f"drop {item_label(item)}'s extra entry of {row.get('qty')}", "DELETE",
+                            f"InventoryCountItem/{int(row.get('inventoryCountItemID'))}.json", None, before=dict(row)))
+                else:
+                    lines.append(f"{item_label(item)}: on hand {qoh}, counted {qty} ({qty - qoh:+d})")
+                    requests.append(PlannedRequest(f"count {qty} x {item_label(item)} (on hand now {qoh})", "POST",
+                                                   "InventoryCountItem.json",
+                                                   {"inventoryCountID": count_ref, "itemID": item_id, "qty": str(qty),
+                                                    "employeeID": COUNT_EMPLOYEE_ID}))
+            for item_id in removing:
+                existing = entries.get(item_id)
+                if not existing:
+                    raise RuleViolation(f"Refused: item {item_id} is not in count {count_id}.")
+                item = found.get(item_id) or {"itemID": item_id}
+                basis[item_id] = [[str(r.get("inventoryCountItemID")), str(r.get("qty"))] for r in existing]
+                lines.append(f"{item_label(item)}: taken out of the count (was entered as {entered(item_id)}); "
+                             "reconciling leaves its stock alone")
+                for row in existing:
+                    requests.append(PlannedRequest(
+                        f"remove {item_label(item)}'s entry of {row.get('qty')} from the count", "DELETE",
+                        f"InventoryCountItem/{int(row.get('inventoryCountItemID'))}.json", None, before=dict(row)))
+            summary = (f"Record {len(ids)} counted item(s) on {count_text} (employee {COUNT_EMPLOYEE_ID})"
+                       + (f" and take {len(removing)} item(s) out of it" if removing else "")
+                       + f". If reconciled as is, these items' stock would change by {change:+d} unit(s) in total. "
+                         "Nothing changes stock now.")
+            if sheet is not None:
+                summary += (f" From sheet {sheet}: {skipped} row(s) already in the count were skipped"
+                            + (f"; {left} more row(s) remain, so call again with this count's ID (count_id) and the "
+                               "same sheet after this one." if left else "; this finishes the sheet."))
+            after = ("Stock does NOT change until the count is reconciled. In Lightspeed (Inventory > Inventory Counts), "
+                     "open the count, check the differences, and reconcile it there. Only items in the count are "
+                     "adjusted. Reconcile soon after counting: a sale between counting and reconciling is taken off "
+                     "the counted quantity. Reconciling can't be undone except by adjusting each item.")
+            # A new count plus 100 entries; a recount of an item entered more than once also drops its repeats.
+            return Plan("create_inventory_count", summary, requests, lines, after, basis=basis or None,
+                        max_requests=2 * MAX_REQUESTS_PER_CALL + 1)
 
         return self._run("create_inventory_count", dry_run, confirm_code, build)
 

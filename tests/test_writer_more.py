@@ -326,3 +326,82 @@ def test_count_rules(writer, fake_api, items, message):
     with pytest.raises(RuleViolation, match=message):
         writer.create_inventory_count("Ties", items)
     assert fake_api.requests == []
+
+
+# ---- recounts, removals and entering a sheet (the count path) ------------------------------------------------
+
+
+@pytest.fixture
+def open_count(reads):
+    reads.data["InventoryCount"] = [{"inventoryCountID": "26", "name": "Ties", "archived": "false",
+                                     "reconcileStatus": "awaiting_reconciliation"}]
+    reads.data["InventoryCountItem"] = [
+        {"inventoryCountItemID": "1", "inventoryCountID": "26", "itemID": "1644", "qty": "3"},
+        {"inventoryCountItemID": "2", "inventoryCountID": "26", "itemID": "1644", "qty": "2"},   # entered twice
+        {"inventoryCountItemID": "3", "inventoryCountID": "26", "itemID": "1186", "qty": "4"}]
+    return reads
+
+
+def _paths(result):
+    return [(r["method"], r["path"].split("/Account/12345/")[1]) for r in result["requests"]]
+
+
+def test_recount_sets_the_entry_and_drops_repeats(writer, open_count, fake_api):
+    with pytest.raises(RuleViolation, match="replace_existing=true"):
+        writer.create_inventory_count(None, [{"item_id": 1644, "counted": 4}], count_id=26)
+    result = writer.create_inventory_count(None, [{"item_id": 1644, "counted": 4}], count_id=26, replace_existing=True)
+    assert _paths(result) == [("PUT", "InventoryCountItem/1.json"), ("DELETE", "InventoryCountItem/2.json")]
+    assert result["requests"][0]["body"] == {"qty": "4", "employeeID": "1"}
+    assert "entry 5 -> 4" in result["requests"][0]["does"]
+    assert any("recounted 4 (was entered as 5)" in w for w in result["warnings"])
+    assert "+31" in result["summary"]                                     # on hand -27, counted 4
+    assert fake_api.requests == []
+
+
+def test_recount_at_the_same_total_is_refused(writer, open_count):
+    with pytest.raises(RuleViolation, match="already in count 26 at 4"):
+        writer.create_inventory_count(None, [{"item_id": 1186, "counted": 4}], count_id=26, replace_existing=True)
+
+
+def test_recount_is_sent_without_reconciling(writer, open_count, fake_api, write_switch):
+    turn_on(write_switch)
+    fake_api.handler = lambda request: httpx.Response(200, json={"InventoryCountItem": {"inventoryCountItemID": "1"}})
+    args = (None, [{"item_id": 1644, "counted": 4}], 26)
+    code = writer.create_inventory_count(*args, replace_existing=True)["confirm_code"]
+    writer.create_inventory_count(*args, dry_run=False, confirm_code=code, replace_existing=True)
+    assert [(r.method, r.url.path.split("/Account/12345/")[1]) for r in fake_api.requests] == [
+        ("PUT", "InventoryCountItem/1.json"), ("DELETE", "InventoryCountItem/2.json")]
+    assert not any("Reconcile" in r.url.path for r in fake_api.requests)
+
+
+def test_remove_an_item_from_a_count(writer, open_count):
+    result = writer.create_inventory_count(None, [], count_id=26, remove_item_ids=[1644])
+    assert _paths(result) == [("DELETE", "InventoryCountItem/1.json"), ("DELETE", "InventoryCountItem/2.json")]
+    assert "take 1 item(s) out" in result["summary"]
+    with pytest.raises(RuleViolation, match="not in count 26"):
+        writer.create_inventory_count(None, [], count_id=26, remove_item_ids=[1345])
+    with pytest.raises(RuleViolation, match="needs the count_id"):
+        writer.create_inventory_count("Ties", [], remove_item_ids=[1644])
+    with pytest.raises(RuleViolation, match="both counted and removed"):
+        writer.create_inventory_count(None, [{"item_id": 1644, "counted": 1}], count_id=26, remove_item_ids=[1644])
+
+
+def test_a_sheet_resumes_where_it_left_off(writer, open_count):
+    rows = [{"item_id": 1186, "counted": 4}, {"item_id": 1345, "counted": 2}]   # 1186 is in at 4 already
+    result = writer.create_inventory_count(None, rows, count_id=26, sheet="ties.csv")
+    assert _paths(result) == [("POST", "InventoryCountItem.json")]
+    assert "1 row(s) already in the count were skipped" in result["summary"]
+    assert "this finishes the sheet" in result["summary"]
+    with pytest.raises(RuleViolation, match="Nothing to enter"):
+        writer.create_inventory_count(None, rows[:1], count_id=26, sheet="ties.csv")
+
+
+def test_a_long_sheet_is_entered_100_at_a_time(writer, reads, monkeypatch):
+    ids = [str(5000 + n) for n in range(130)]
+    monkeypatch.setattr(writer, "_items_by_id", lambda wanted: {
+        i: {"itemID": i, "description": f"Tie {i}", "archived": "false"} for i in wanted})
+    result = writer.create_inventory_count("Ties", [{"item_id": int(i), "counted": 1} for i in ids], sheet="ties.csv")
+    assert len(result["requests"]) == 101                                  # the count + 100 entries
+    assert "30 more row(s) remain" in result["summary"]
+    with pytest.raises(RuleViolation, match="limit is 100"):
+        writer.create_inventory_count("Ties", [{"item_id": int(i), "counted": 1} for i in ids])
