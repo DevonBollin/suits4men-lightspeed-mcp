@@ -700,6 +700,23 @@ def rename_matrix_items(
 
 
 @write_tool
+def rename_fit(
+    matrix_id: Annotated[int, Field(description="The matrix whose items' fit to change.")],
+    old_fit: Annotated[str, Field(description="The fit to replace, exactly as on the items, e.g. 'New Slim'.")],
+    new_fit: Annotated[str, Field(description="The new fit, e.g. 'Slim'.")],
+    item_ids: Annotated[list[int] | None, Field(description="Only these items (default: every active item with old_fit).")] = None,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Change the Fit of a matrix's active items (e.g. 'New Slim' or 'Euro Slim' -> 'Slim'), like renaming
+    a fit value on Lightspeed's matrix screen: each item keeps its color, size, SKU, prices, cost, stock and
+    PO lines, and gets the new fit and its rebuilt name. Refuses a change that would give two active items
+    the same color/size/fit (merge those first). Up to 100 items per call, lowest IDs first; until a first
+    one has been checked, one item per call."""
+    return run(lambda w: w.rename_fit(matrix_id, old_fit, new_fit, item_ids, dry_run, confirm_code), writer)
+
+
+@write_tool
 def assign_custom_skus(
     items: Annotated[list[SkuAssignment], Field(description="Items without a SKU, each with a SKU or none to take the next free one (max 100).")],
     dry_run: DryRun = True,

@@ -679,3 +679,43 @@ def test_rename_sends_only_descriptions(writer, reads):
     reads.data["ItemMatrix"][0]["description"] = "Caravelli Suit"
     for request in writer.rename_matrix_items(7)["requests"]:
         assert set(request["body"]) == {"description"}
+
+
+# ---- rename_fit ---------------------------------------------------------------------------------------------
+
+
+def test_rename_fit_sends_attributes_and_the_new_name(writer, reads, fake_api):
+    result = writer.rename_fit(7, "Classic", "Regular")
+    assert [r["path"].rsplit("/", 1)[-1] for r in result["requests"]] == ["1345.json"]  # one until checked
+    body = result["requests"][0]["body"]
+    assert body["ItemAttributes"]["attribute3"] == "Regular"
+    assert body["ItemAttributes"]["attribute1"] == "Beige" and body["ItemAttributes"]["attribute2"] == "50S"
+    assert body["description"].endswith("Beige 50S Regular")
+    assert set(body) <= {"ItemAttributes", "description"}
+    assert any("1 more item" in w for w in result["warnings"])
+    assert fake_api.requests == []
+
+
+def test_rename_fit_only_listed_items(writer):
+    result = writer.rename_fit(7, "Classic", "Regular", item_ids=[1346])
+    assert [r["path"].rsplit("/", 1)[-1] for r in result["requests"]] == ["1346.json"]
+
+
+@pytest.mark.parametrize("args, message", [
+    ((7, "Classic", "Slim"), "already is"),          # 1644 is Black 42R Slim, 1346 Black 40R Classic: 1345 first
+    ((7, "Classic", "Classic"), "same as the current"),
+    ((7, "Ultra", "Slim"), "no active item"),
+    ((7, "Classic", "slim"), "only in capitals"),
+])
+def test_rename_fit_rules(writer, reads, args, message):
+    if message == "already is":
+        reads.data["Item"].append({**{k: v for k, v in next(i for i in reads.data["Item"] if i["itemID"] == "1345").items()},
+                                   "itemID": "1999", "ItemAttributes": {"itemAttributeSetID": "5", "attribute1": "Beige",
+                                                                        "attribute2": "50S", "attribute3": "Slim"}})
+    with pytest.raises(RuleViolation, match=message):
+        writer.rename_fit(*args)
+
+
+def test_rename_fit_refuses_an_item_with_another_fit(writer):
+    with pytest.raises(RuleViolation, match="has fit 'Slim'"):
+        writer.rename_fit(7, "Classic", "Regular", item_ids=[1644])

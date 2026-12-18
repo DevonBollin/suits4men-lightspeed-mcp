@@ -1678,6 +1678,135 @@ class InventoryWriter:
 
         return self._run("rename_matrix_items", dry_run, confirm_code, build)
 
+    def _fit_renames_confirmed(self) -> bool:
+        """Has a rename_fit call ever come back done? Until one has, it changes one item per call."""
+        return any(e.get("tool") == "rename_fit" and e.get("event") == "done"
+                   for e in self.writes.write_log.entries())
+
+    def rename_fit(self, matrix_id: int, old_fit: str, new_fit: str, item_ids: list[int] | None = None,
+                   dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Change the Fit value of a matrix's active items from old_fit to new_fit (e.g. 'New Slim' -> 'Slim'),
+        the API version of renaming an attribute value in Lightspeed's matrix screen. Each item gets
+        ItemAttributes with the new fit (color and size unchanged) and its rebuilt name. Refuses a fit that
+        would give two active items the same color/size/fit; an archived item with that combination is only
+        a warning. Up to MAX_REQUESTS_PER_CALL items per call, lowest IDs first."""
+
+        def build() -> Plan:
+            old = rules.clean(old_fit or "")
+            new = rules.clean(new_fit or "")
+            if not old or not new:
+                raise RuleViolation("Refused: give both the current fit and the new fit.")
+            if old == new:
+                raise RuleViolation("Refused: the new fit is the same as the current one.")
+            rules.check_not_three_piece(new)
+            rules.check_not_boys(new)
+            matrix = self.reader._matrix_record(int(matrix_id))
+            if matrix is None:
+                raise RuleViolation(f"Refused: matrix {matrix_id} was not found (or can't be read).")
+            if fmt.flag(matrix.get("archived")):
+                raise RuleViolation(f"Refused: matrix {matrix_id} is archived.")
+            matrix_desc = fmt.text(matrix.get("description")) or ""
+            set_id = fmt.ref_id(matrix.get("itemAttributeSetID"))
+            attr_set = next((s for s in self._all_attribute_sets()
+                             if fmt.ref_id(s.get("itemAttributeSetID")) == set_id), None)
+            slots = fmt.attribute_slots(attr_set)
+            fit_slot = next((i for i, n in slots.items() if n.lower() == "fit"), None)
+            if fit_slot is None:
+                raise RuleViolation(f"Refused: matrix {matrix_id} '{matrix_desc}' has no Fit attribute.")
+            offered = fmt.matrix_attribute_values(matrix, fit_slot)
+            for value in offered:
+                if value != new and value.lower() == new.lower():
+                    raise RuleViolation(f"Refused: fit '{new}' differs only in capitals from the matrix's "
+                                        f"existing '{value}'. Use the existing spelling.")
+
+            children, _ = self.client.get_all("Item.json", {
+                "itemMatrixID": str(int(matrix_id)), "archived": "true",
+                "load_relations": relations("ItemAttributes")})
+
+            def values(item: dict) -> list[str]:
+                attrs = item.get("ItemAttributes") or {}
+                return [fmt.text(attrs.get(f"attribute{i}")) or "" for i in (1, 2, 3)]
+
+            def key(vals: list[str]) -> tuple[str, ...]:
+                return tuple(v.lower() for v in vals)
+
+            active = [c for c in children if not fmt.flag(c.get("archived"))]
+            wanted = None if item_ids is None else {str(int(i)) for i in item_ids}
+            if wanted is not None:
+                if not wanted:
+                    raise RuleViolation("Refused: item_ids is empty; leave it out to change every item with the fit.")
+                if len(wanted) != len(item_ids):
+                    raise RuleViolation("Refused: the same item is listed twice.")
+                by_id = {str(c.get("itemID")): c for c in children}
+                for item_id in sorted(wanted, key=int):
+                    item = by_id.get(item_id)
+                    if item is None:
+                        raise RuleViolation(f"Refused: item {item_id} is not in matrix {matrix_id}.")
+                    if fmt.flag(item.get("archived")):
+                        raise RuleViolation(f"Refused: {item_label(item)} is archived.")
+                    if values(item)[fit_slot - 1] != old:
+                        raise RuleViolation(f"Refused: {item_label(item)} has fit "
+                                            f"'{values(item)[fit_slot - 1]}', not '{old}'.")
+            pending = sorted((c for c in active if values(c)[fit_slot - 1] == old
+                              and (wanted is None or str(c.get("itemID")) in wanted)),
+                             key=lambda c: int(c.get("itemID") or 0))
+            if not pending:
+                raise RuleViolation(f"Refused: no active item of matrix {matrix_id} '{matrix_desc}' has fit '{old}'.")
+
+            warnings: list[str] = []
+            existing = {}
+            for c in children:
+                existing.setdefault(key(values(c)), []).append(c)
+            for item in pending:
+                target = values(item)
+                target[fit_slot - 1] = new
+                for other in existing.get(key(target), []):
+                    if fmt.flag(other.get("archived")):
+                        continue
+                    raise RuleViolation(
+                        f"Refused: {item_label(item)} would become {' / '.join(v for v in target if v)}, which "
+                        f"{item_label(other)} already is. Merge the two first (move its PO lines, settle its stock, "
+                        "archive it).")
+            archived_twins = sum(
+                1 for item in pending
+                if any(fmt.flag(o.get("archived")) for o in existing.get(
+                    key([new if i == fit_slot - 1 else v for i, v in enumerate(values(item))]), [])))
+            if archived_twins:
+                warnings.append(f"{archived_twins} item(s) get the same color/size/fit as an archived item of this "
+                                "matrix. Archived items stay archived; this only matters if one is unarchived.")
+
+            limit = MAX_REQUESTS_PER_CALL if self._fit_renames_confirmed() else 1
+            batch = pending[:limit]
+            requests = []
+            for item in batch:
+                vals = values(item)
+                vals[fit_slot - 1] = new
+                attributes = {"itemAttributeSetID": str(set_id)}
+                for i, value in enumerate(vals, 1):
+                    if value:
+                        attributes[f"attribute{i}"] = value
+                body = {"ItemAttributes": attributes}
+                name = " ".join(p for p in (matrix_desc, *vals) if p)
+                if name != (fmt.text(item.get("description")) or ""):
+                    body["description"] = name
+                requests.append(PlannedRequest(
+                    f"{item_label(item)}: fit '{old}' -> '{new}', name -> '{name}'", "PUT",
+                    f"Item/{item.get('itemID')}.json", body))
+            left = len(pending) - len(batch)
+            if left:
+                warnings.append(f"{left} more item(s) with fit '{old}' remain: call again after this one."
+                                + (" No fit rename has been checked yet, so this first call changes one item; check "
+                                   "it (get_item) before the rest." if limit == 1 else ""))
+            summary = (f"Change the fit of {len(batch)} of the {len(pending)} active item(s) in matrix {matrix_id} "
+                       f"'{matrix_desc}' from '{old}' to '{new}', and rebuild their names. Only ItemAttributes "
+                       "(color and size unchanged) and the name are sent: SKUs, prices, cost, stock and PO lines "
+                       "stay as they are.")
+            after = (f"Lightspeed keeps the matrix's list of fit values by itself; '{old}' may stay listed on the "
+                     "matrix screen with no items until Lightspeed drops it.")
+            return Plan("rename_fit", summary, requests, warnings, after)
+
+        return self._run("rename_fit", dry_run, confirm_code, build)
+
     # ---- 6. give items without a SKU their own one ---------------------------------------------
 
     def assign_custom_skus(self, items: list[dict], dry_run: bool = True, confirm_code: str | None = None) -> dict:

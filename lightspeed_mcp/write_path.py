@@ -132,6 +132,9 @@ ITEM_SKU = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"customSku"}))
 ITEM_COST = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"defaultCost", "ItemVendorNums"}))
 # A matrix item's name rebuilt from its matrix description and attribute values (rename_matrix_items).
 ITEM_DESCRIPTION = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"description"}))
+# A matrix item's attribute values (rename_fit: same color and size, a new fit) and its rebuilt name.
+# Never its matrix, prices, cost or stock.
+ITEM_ATTRIBUTES = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"ItemAttributes", "description"}))
 # An item's default vendor, brand and category, for items outside a matrix (a matrix sets these for
 # all its items: update_matrix). Never prices, cost, stock or vendor numbers.
 ITEM_VENDOR_BRAND_CATEGORY = Route("PUT", re.compile(r"Item/\d+\.json"),
@@ -237,6 +240,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "receive_po_lines": (ORDER_LINE_RECEIVED,),
     "move_items_into_matrix": (ITEM_INTO_MATRIX,),
     "rename_matrix_items": (ITEM_DESCRIPTION,),
+    "rename_fit": (ITEM_ATTRIBUTES,),
     "assign_custom_skus": (ITEM_SKU,),
     "archive_item": (ARCHIVE_ITEM,),
     "create_items": (NEW_STANDALONE_ITEM,),
