@@ -719,3 +719,16 @@ def test_rename_fit_rules(writer, reads, args, message):
 def test_rename_fit_refuses_an_item_with_another_fit(writer):
     with pytest.raises(RuleViolation, match="has fit 'Slim'"):
         writer.rename_fit(7, "Classic", "Regular", item_ids=[1644])
+
+
+# ---- renaming an existing boys' item (Devon 2026-12-18) ------------------------------------------------------
+
+
+def test_an_existing_boys_item_can_be_renamed(writer):
+    result = writer.update_item_fields(2000, description="Giorgio Fiorelli Boys' Suit")
+    assert result["requests"][0]["body"] == {"description": "Giorgio Fiorelli Boys' Suit"}
+
+
+def test_a_regular_item_cannot_be_renamed_to_a_boys_item(writer):
+    with pytest.raises(RuleViolation, match="boys"):
+        writer.update_item_fields(1345, description="Giorgio Fiorelli Boys' Suit")

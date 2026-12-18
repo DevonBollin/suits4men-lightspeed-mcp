@@ -210,10 +210,12 @@ def vendor_codes_in(description: str, allow_sizes: bool = False) -> list[str]:
     return codes
 
 
-def check_plain_description(description: str, what: str = "description", allow_sizes: bool = False) -> str:
+def check_plain_description(description: str, what: str = "description", allow_sizes: bool = False,
+                            allow_boys: bool = False) -> str:
     """A plain-language description: not empty, not too long, not 3-piece or boys', no vendor codes.
 
     allow_sizes: an item's description may carry its size ("Caravelli Black 42R Slim"); a matrix's may not.
+    allow_boys: renaming a boys' item the store already has (Devon 2026-12-18); boys' items are still never created.
     """
     description = clean(description)
     if not description:
@@ -221,7 +223,8 @@ def check_plain_description(description: str, what: str = "description", allow_s
     if len(description) > MAX_DESCRIPTION_LENGTH:
         raise RuleViolation(f"Refused: the {what} is {len(description)} characters; Lightspeed allows {MAX_DESCRIPTION_LENGTH}.")
     check_three_piece_spelling(description)
-    check_not_boys(description)
+    if not allow_boys:
+        check_not_boys(description)
     codes = vendor_codes_in(description, allow_sizes)
     if codes:
         raise RuleViolation(

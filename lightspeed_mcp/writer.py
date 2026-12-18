@@ -1384,8 +1384,11 @@ class InventoryWriter:
                     changes.append(f"default cost {current if current is not None else '(none)'} -> {cost_text}")
 
             if description is not None:
-                desc = rules.check_plain_description(description, "item description", allow_sizes=True)
                 current = fmt.text(item.get("description"))
+                # An existing boys' item may be renamed (Devon 2026-12-18); a non-boys' item can't become one.
+                already_boys = bool(current and rules.BOYS_PATTERN.search(current))
+                desc = rules.check_plain_description(description, "item description", allow_sizes=True,
+                                                     allow_boys=already_boys)
                 if desc != current:
                     body["description"] = desc
                     changes.append(f"description '{current}' -> '{desc}'")

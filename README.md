@@ -337,7 +337,7 @@ receiving staff see), next to any other instructions on it. At check-in
 Lightspeed spreads Shipping onto the items' cost by the PO's own method (seen on
 PO 219); whether it spreads Other too is not confirmed.
 
-Boys' items are never created. Goods a vendor shipped for a boys' item the
+Boys' items are never created (an existing boys' item may be renamed with update_item_fields; Devon 2026-12-18). Goods a vendor shipped for a boys' item the
 store already has (sell-through, e.g. 2366 Boy's Suit) are received into it
 with a warning, by `intake_invoice` and `add_po_lines`.
 
