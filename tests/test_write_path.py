@@ -83,7 +83,7 @@ def test_exactly_these_write_tools():
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",
         "archive_items", "settle_section", "move_po_lines", "clear_vendor_numbers",
-        "rename_fit"}
+        "rename_fit", "sync_matrix_brand"}
 
 
 def test_attribute_sets_send_names_only_and_are_never_deleted():

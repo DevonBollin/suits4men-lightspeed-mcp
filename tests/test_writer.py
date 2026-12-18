@@ -681,6 +681,29 @@ def test_rename_sends_only_descriptions(writer, reads):
         assert set(request["body"]) == {"description"}
 
 
+# ---- sync_matrix_brand ---------------------------------------------------------------------------------------
+
+
+def test_sync_brand_sets_the_matrix_brand_on_active_items_only(writer, reads, fake_api):
+    reads.data["ItemMatrix"][0]["manufacturerID"] = "3"
+    result = writer.sync_matrix_brand(7)
+    assert [r["path"].rsplit("/", 1)[-1] for r in result["requests"]] == ["1345.json", "1346.json", "1644.json"]
+    assert all(r["method"] == "PUT" and r["body"] == {"manufacturerID": "3"} for r in result["requests"])
+    assert "Giorgio Fiorelli" in result["summary"] and "3 of the 3" in result["summary"]
+    assert fake_api.requests == []  # archived 1700 is left alone, and a dry run sends nothing
+
+
+def test_sync_brand_refuses_when_items_already_match(writer):
+    with pytest.raises(RuleViolation, match="nothing to change"):
+        writer.sync_matrix_brand(7)
+
+
+def test_sync_brand_refuses_a_matrix_without_brand(writer, reads):
+    reads.data["ItemMatrix"][0]["manufacturerID"] = "0"
+    with pytest.raises(RuleViolation, match="no brand"):
+        writer.sync_matrix_brand(7)
+
+
 # ---- rename_fit ---------------------------------------------------------------------------------------------
 
 

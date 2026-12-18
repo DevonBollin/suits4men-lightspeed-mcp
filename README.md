@@ -256,6 +256,7 @@ across several entries and switched over atomically. See
 | `receive_po_lines` | `PUT OrderLine/<id>.json` with the line's new `numReceived` total | Change stock (see below) |
 | `move_items_into_matrix` | `PUT Item/<id>.json` per item: its matrix and Color/Size/Fit, plus (unless told not to) the matrix's description pattern, category, manufacturer and vendor | Send prices, cost, SKU or stock |
 | `rename_matrix_items` | `PUT Item/<id>.json` per item, up to 100 per call: only the description, rebuilt as `<matrix description> <color> <size> <fit>` | Send anything but the description |
+| `sync_matrix_brand` | `PUT Item/<id>.json` per item, up to 100 per call: only `manufacturerID`, set to the matrix's brand | Send anything but the brand; touch archived items |
 | `rename_fit` | `PUT Item/<id>.json` per item, up to 100 per call (1 until a first one is checked): `ItemAttributes` with the new fit (color and size unchanged) and the rebuilt name | Change color, size, matrix, prices, cost or stock; give two active items the same color/size/fit |
 | `assign_custom_skus` | `PUT Item/<id>.json` per item with only `customSku`, for items that have none; empty ones get the next free SKU | Replace an existing SKU |
 | `archive_item` | `DELETE Item/<id>.json` for **one** item with stock exactly 0 and on no open PO (Lightspeed archives on DELETE) | Archive a matrix, or an item with stock |

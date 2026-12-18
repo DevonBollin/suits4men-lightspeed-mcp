@@ -10,6 +10,7 @@ Each public method of InventoryWriter is one write tool (server.py describes the
   move_po_lines         PUT/POST/DELETE OrderLine    point PO lines (nothing checked in) at another item
   move_items_into_matrix  PUT Item/<id>.json, per item   put existing items into a matrix with Color/Size/Fit
   rename_matrix_items   PUT  Item/<id>.json, per item   rebuild matrix items' names from the matrix description
+  sync_matrix_brand     PUT  Item/<id>.json, per item   give matrix items the matrix's brand
   assign_custom_skus    PUT  Item/<id>.json, per item   give items without a SKU their own one
   archive_item          DELETE Item/<id>.json        archive one item (only with stock 0); never a matrix
 
@@ -1702,6 +1703,45 @@ class InventoryWriter:
             return Plan("rename_matrix_items", summary, requests, warnings)
 
         return self._run("rename_matrix_items", dry_run, confirm_code, build)
+
+    def sync_matrix_brand(self, matrix_id: int, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Give a matrix's active items the matrix's brand (manufacturerID). update_matrix changes only the
+        matrix: through the API its items keep their old brand (seen 2026-12-18, matrices 65/69), and
+        reassign_items refuses matrix items. Up to MAX_REQUESTS_PER_CALL items per approval, lowest item
+        IDs first; call again for the rest. Only manufacturerID is sent."""
+
+        def build() -> Plan:
+            matrix = self.reader._matrix_record(int(matrix_id))
+            if matrix is None:
+                raise RuleViolation(f"Refused: matrix {matrix_id} was not found (or can't be read).")
+            if fmt.flag(matrix.get("archived")):
+                raise RuleViolation(f"Refused: matrix {matrix_id} is archived.")
+            matrix_desc = fmt.text(matrix.get("description")) or ""
+            brand_id = fmt.ref_id(matrix.get("manufacturerID"))
+            if not brand_id or str(brand_id) == "0":
+                raise RuleViolation(f"Refused: matrix {matrix_id} '{matrix_desc}' has no brand to copy to its items.")
+            brand_name = self._manufacturer_name(brand_id)
+            children, _ = self.client.get_all("Item.json", {"itemMatrixID": str(int(matrix_id))})
+            pending = [c for c in sorted(children, key=lambda c: int(c.get("itemID") or 0))
+                       if not fmt.flag(c.get("archived")) and str(fmt.ref_id(c.get("manufacturerID")) or "0") != str(brand_id)]
+            if not pending:
+                raise RuleViolation(f"Refused: nothing to change; every active item of matrix {matrix_id} "
+                                    f"'{matrix_desc}' already has brand {brand_id} '{brand_name}'.")
+            batch = pending[:MAX_REQUESTS_PER_CALL]
+            requests = [PlannedRequest(f"{item_label(c)}: brand {fmt.ref_id(c.get('manufacturerID')) or 0} -> "
+                                       f"{brand_id} '{brand_name}'", "PUT", f"Item/{c.get('itemID')}.json",
+                                       {"manufacturerID": str(brand_id)})
+                        for c in batch]
+            warnings = []
+            left = len(pending) - len(batch)
+            if left:
+                warnings.append(f"{left} more item(s) in this matrix still need the brand: call again after this one.")
+            summary = (f"Set brand {brand_id} '{brand_name}' (the matrix's) on {len(batch)} of the {len(pending)} active "
+                       f"item(s) in matrix {matrix_id} '{matrix_desc}' that have another brand. Only the brand is sent: "
+                       "names, attributes, prices, cost, SKUs and stock stay as they are.")
+            return Plan("sync_matrix_brand", summary, requests, warnings)
+
+        return self._run("sync_matrix_brand", dry_run, confirm_code, build)
 
     def _fit_renames_confirmed(self) -> bool:
         """Has a rename_fit call ever come back done? Until one has, it changes one item per call."""

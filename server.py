@@ -704,6 +704,19 @@ def rename_matrix_items(
 
 
 @write_tool
+def sync_matrix_brand(
+    matrix_id: Annotated[int, Field(description="The matrix whose items should take its brand.")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Give a matrix's active items the matrix's brand, e.g. after update_matrix changed the matrix's
+    brand (through the API, Lightspeed changes only the matrix, not its items; reassign_items refuses
+    matrix items). Up to 100 items per call, lowest item IDs first; call again for the rest. Only the
+    brand (manufacturerID) is sent."""
+    return run(lambda w: w.sync_matrix_brand(matrix_id, dry_run, confirm_code), writer)
+
+
+@write_tool
 def rename_fit(
     matrix_id: Annotated[int, Field(description="The matrix whose items' fit to change.")],
     old_fit: Annotated[str, Field(description="The fit to replace, exactly as on the items, e.g. 'New Slim'.")],
