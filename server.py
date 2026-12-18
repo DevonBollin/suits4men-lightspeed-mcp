@@ -1096,6 +1096,18 @@ def correct_vendor_numbers(
 
 
 @write_tool
+def clear_vendor_numbers(
+    vendor_id: Annotated[int, Field(description="The vendor whose numbers to clear.")],
+    item_ids: Annotated[list[int], Field(description="Items whose vendor number for this vendor should be blank.")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Clear the vendor number (Vendor ID) an item has for this vendor, and its Manufacturer SKU when that
+    is the same code, e.g. on a generic item that has no single vendor code. Other vendors' numbers are kept."""
+    return run(lambda w: w.clear_vendor_numbers(vendor_id, item_ids, dry_run, confirm_code), writer)
+
+
+@write_tool
 def update_vendor(
     vendor_id: Annotated[int, Field(description="The vendor.")],
     name: Annotated[str | None, Field(description="New name, exactly as the vendor writes it.")] = None,

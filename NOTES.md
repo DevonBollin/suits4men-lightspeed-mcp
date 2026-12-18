@@ -890,3 +890,6 @@ Devon asked for these after a gap review of the tools.
   -> DELETE old line. That order means a partial failure never leaves received units on two lines.
   Lines with anything checked in stay refused. First use: Brand Q belt lines from item 1380 (now Italian
   Leather Belt) to Standard Belt 13226. Untested live until the server is restarted with this code.
+- clear_vendor_numbers (2026-12-18, Devon): blanks a vendor number by sending its record with value "" (ID and
+  cost kept), plus manufacturerSku "" when it is the same code. Lightspeed doesn't document removal; first live
+  use is Standard Belt 13226 (Brand Q). Whether Lightspeed drops the record or keeps it blank: see the result.

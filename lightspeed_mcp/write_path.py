@@ -264,6 +264,7 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "set_reorder_levels": (ITEM_SHOP_REORDER,),
     "archive_purchase_order": (ARCHIVE_ORDER,),
     "correct_vendor_numbers": (ITEM_VENDOR_NUMBERS,),
+    "clear_vendor_numbers": (ITEM_VENDOR_NUMBERS,),
     "update_vendor": (UPDATE_VENDOR,),
     "archive_vendor": (ARCHIVE_VENDOR,),
     "archive_vendors": (ARCHIVE_VENDOR,),

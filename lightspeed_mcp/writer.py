@@ -3724,6 +3724,54 @@ class InventoryWriter:
 
         return self._run("correct_vendor_numbers", dry_run, confirm_code, build)
 
+    def clear_vendor_numbers(self, vendor_id: int, item_ids: list[int], dry_run: bool = True,
+                             confirm_code: str | None = None) -> dict:
+        """Blank the vendor number an item has for this vendor (and its Manufacturer SKU when that is the same
+        code). Lightspeed doesn't document deleting an ItemVendorNum, so the record keeps its ID and cost and
+        gets an empty value; the PO screen's Vendor ID column then shows nothing."""
+
+        def build() -> Plan:
+            if not item_ids:
+                raise RuleViolation("Refused: give at least one item.")
+            vendor = self._active_vendor(vendor_id)
+            ids = [str(int(i)) for i in item_ids]
+            if len(set(ids)) != len(ids):
+                raise RuleViolation("Refused: the same item is listed twice.")
+            found = self._items_by_id(ids)
+            requests = []
+            for item_id in ids:
+                item = found.get(item_id)
+                if item is None:
+                    raise RuleViolation(f"Refused: item {item_id} was not found.")
+                current = [v for v in intake.vendor_numbers(item)
+                           if str(v.get("vendorID")) == str(vendor_id) and fmt.text(v.get("value"))]
+                if not current:
+                    raise RuleViolation(f"Refused: {item_label(item)} has no vendor number for this vendor.")
+                old = fmt.text(current[0].get("value")) or ""
+                records = []
+                for v in intake.vendor_numbers(item):
+                    record = {k: v.get(k) for k in ("itemVendorNumID", "vendorID", "value", "cost")
+                              if v.get(k) not in (None, "")}
+                    if v is current[0]:
+                        record["value"] = ""
+                    records.append(record)
+                body: dict = {"ItemVendorNums": {"ItemVendorNum": records}}
+                msku = fmt.text(item.get("manufacturerSku")) or ""
+                also = ""
+                if msku and msku == old:
+                    body["manufacturerSku"] = ""
+                    also = " and Manufacturer SKU"
+                requests.append(PlannedRequest(f"{item_label(item)}: clear vendor number '{old}'{also}",
+                                               "PUT", f"Item/{item_id}.json", body))
+            summary = (f"Clear {fmt.text(vendor.get('name'))}'s vendor number on {len(requests)} item(s) (and the "
+                       "Manufacturer SKU where it is the same code). The items' other vendor numbers are sent back "
+                       "unchanged; nothing else on the items changes.")
+            return Plan("clear_vendor_numbers", summary, requests,
+                        ["Removing a vendor number isn't documented by Lightspeed; this sends an empty value. Check "
+                         "the first one afterwards (get_item) before clearing more."])
+
+        return self._run("clear_vendor_numbers", dry_run, confirm_code, build)
+
     # ---- 17. vendors: rename / account number, archive -------------------------------------------------------
 
     def update_vendor(self, vendor_id: int, name: str | None = None, account_number: str | None = None,

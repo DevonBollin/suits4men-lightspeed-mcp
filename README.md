@@ -276,6 +276,7 @@ across several entries and switched over atomically. See
 | `set_reorder_levels` | `PUT ItemShop/<id>.json`: reorder point and level for the shop | Send stock (only `adjust_stock` can) |
 | `archive_purchase_order` | `DELETE Order/<id>.json` (Lightspeed archives) for a PO where nothing was received; logged first | Archive a PO with goods received, or a finished one |
 | `correct_vendor_numbers` | `PUT Item/<id>.json`: an existing vendor number's new value (its ID and cost kept) | Remove a vendor number (not documented) |
+| `clear_vendor_numbers` | `PUT Item/<id>.json`: the vendor's number sent with an empty value (ID and cost kept), Manufacturer SKU blanked when it is the same code | Delete the record (not documented) |
 | `update_vendor` / `archive_vendor` | `PUT Vendor/<id>.json` (name, account number) / `DELETE` (archives) | Archive a vendor still used by an active item or an open PO |
 | `archive_vendors` | `DELETE Vendor/<id>.json` per vendor (archives), up to 700 in one approval, sent in the background past 40 | Archive any vendor in the list that is still used by an active item or matrix or has an open PO (the whole call is refused) |
 | `rename_brand` | `PUT Manufacturer/<id>.json`: name | Take another brand's name |

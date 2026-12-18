@@ -64,6 +64,27 @@ def test_correction_rules(writer, numbered, items, message):
         writer.correct_vendor_numbers(1, items)
 
 
+def test_clear_blanks_the_number_and_matching_manufacturer_sku(writer, numbered):
+    by_id = {i["itemID"]: i for i in numbered.data["Item"]}
+    by_id["1346"]["manufacturerSku"] = "CV-40RC"
+    result = writer.clear_vendor_numbers(1, [1346])
+    assert result["requests"][0]["body"] == {"ItemVendorNums": {"ItemVendorNum": [
+        {"itemVendorNumID": "7", "vendorID": "1", "value": "", "cost": "63.5"},
+        {"itemVendorNumID": "9", "vendorID": "21", "value": "OTHER-1"}]}, "manufacturerSku": ""}
+
+
+def test_clear_keeps_a_different_manufacturer_sku(writer, numbered):
+    result = writer.clear_vendor_numbers(1, [1644])
+    assert "manufacturerSku" not in result["requests"][0]["body"]
+
+
+@pytest.mark.parametrize("ids, message", [([1345], "has no vendor number"), ([], "at least one"),
+                                          ([1346, 1346], "listed twice")])
+def test_clear_rules(writer, numbered, ids, message):
+    with pytest.raises(RuleViolation, match=message):
+        writer.clear_vendor_numbers(1, ids)
+
+
 # ---- vendors ------------------------------------------------------------------------------------------------
 
 
