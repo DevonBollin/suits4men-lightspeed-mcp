@@ -858,6 +858,27 @@ def remove_po_lines(
     return run(lambda w: w.remove_po_lines(order_id, order_line_ids, dry_run, confirm_code), writer)
 
 
+class PoLineMove(BaseModel):
+    order_line_id: Annotated[int, Field(description="The PO line to move (get_purchase_order lists them).")]
+    item_id: Annotated[int, Field(description="The item the line should be on instead.")]
+
+
+@write_tool
+def move_po_lines(
+    order_id: Annotated[int, Field(description="An unfinished purchase order.")],
+    moves: Annotated[list[PoLineMove], Field(description="Lines and the item each should be on (max 33 per call).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Move PO lines to another item, e.g. a line entered on a catch-all item that belongs on its own
+    item or matrix variant. Lightspeed can't change a line's item, so each move sets the old line's
+    received count to 0, adds a line for the new item with the same quantity, unit cost, shipping and
+    discount share and received count, then deletes the old line (its values go to the write log).
+    PO totals and stock don't change. Refuses lines with anything checked in (that stock is already
+    in inventory), items already on the PO, and archived items."""
+    return run(lambda w: w.move_po_lines(order_id, [m.model_dump() for m in moves], dry_run, confirm_code), writer)
+
+
 class VendorNumber(BaseModel):
     item_id: Annotated[int, Field(description="The item.")]
     vendor_number: Annotated[str, Field(description="The vendor's own number or style code for this item, as printed on its invoices.")]

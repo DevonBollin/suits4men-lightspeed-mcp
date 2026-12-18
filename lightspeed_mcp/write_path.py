@@ -242,6 +242,8 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "create_items": (NEW_STANDALONE_ITEM,),
     "create_purchase_order": (NEW_ORDER,),
     "remove_po_lines": (REMOVE_ORDER_LINE, ORDER_LINE_SPLIT),
+    # A line entered on the wrong item: received back to 0, a new line for the right item, the old line deleted.
+    "move_po_lines": (ORDER_LINE_RECEIVED, NEW_ORDER_LINE, REMOVE_ORDER_LINE),
     "update_purchase_order": (ORDER_HEADER, ORDER_LINE_SPLIT),
     # Every line's share of its PO's shipping and discount, and the PO's split set to evenly.
     "split_po_costs": (ORDER_HEADER, ORDER_LINE_SIZES),

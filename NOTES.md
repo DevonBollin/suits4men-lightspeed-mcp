@@ -865,3 +865,28 @@ Devon asked for these after a gap review of the tools.
   unconfirmed (structure doc Q20).
 - Untested live until the server is restarted with this code: all of the above. The GET shapes were checked
   with api_get.
+
+## Closeout placeholders retired (2026-12-17)
+
+- The 9 "{Vendor} Closeout {Garment}" items (2820, 2821, 3394-3397, 7000, 7001, 10216) were intake catch-alls
+  created 2026-11-06..12-16 for invoice lines with no identified style. Devon: "Closeout is a bad name". 8 renamed
+  "... (OLD)" on 2026-12-17 (2820 kept its name: 4 on hand, to be counted into a Caravelli matrix). All but 10216
+  sit on open POs (received, not checked in), so archive_items refuses them until those POs are finished.
+- Matrix 10's items are named "Caravelli Tux (OLD) {Color}"; count_sheet/settle_section only treat names
+  *ending* in "(OLD)" as old. A PUT of description "Caravelli Tux {Color} (OLD)" on 2295-2298 answered 200 and
+  bumped timeStamp, but Lightspeed kept "Caravelli Tux (OLD) {Color}": **a matrix child's description is
+  regenerated from the matrix description + attribute values; item description PUTs on matrix items are
+  silently ignored.** To retire matrix children, settle_section/count_sheet must also treat an item as OLD when
+  its matrix description ends in "(OLD)" (not done yet). 2296 (Light Grey, qoh 0) archived 2026-12-17.
+- 2026-12-17: Caravelli Tuxedo (matrix 44) got Black's 80-size grid in Medium Grey, Midnight Blue and Light
+  Grey (240 items, SKUs 024127-024366, cost 56, 599.95; XL lengths and chest 54+ at 699.95), per Devon.
+
+## move_po_lines (2026-12-18)
+
+- Lightspeed can't change a PO line's itemID, and remove_po_lines refused any line with something received.
+  That refusal was our own guard, not the API: `numReceived` is writable as an absolute value, only
+  `checkedIn` isn't. move_po_lines (Devon asked 2026-12-18) moves lines with 0 checked in: PUT old
+  numReceived 0 -> POST new line (same quantity, price, originalPrice, shipping/discount share, numReceived)
+  -> DELETE old line. That order means a partial failure never leaves received units on two lines.
+  Lines with anything checked in stay refused. First use: Brand Q belt lines from item 1380 (now Italian
+  Leather Belt) to Standard Belt 13226. Untested live until the server is restarted with this code.

@@ -92,6 +92,7 @@ DRY_RUNS = [
                                                                {"label": "Handling", "amount": 2.5}]}),
     ("update_po_lines", {"order_id": 847, "lines": [{"order_line_id": 2632, "quantity": 5}]}),
     ("remove_po_lines", {"order_id": 847, "order_line_ids": [2632]}),
+    ("move_po_lines", {"order_id": 847, "moves": [{"order_line_id": 2632, "item_id": 1345}]}),
     ("set_vendor_numbers", {"vendor_id": 1, "items": [{"item_id": 1622, "vendor_number": "SM-CV-BEI-54R-C"}]}),
     # A made-up San Malone packing slip: an existing suit, a size matrix 7 lacks, and a new tie.
     ("intake_invoice", {"vendor_id": 1, "invoice_number": "SM-DRYRUN-1", "invoice_date": "2026-10-24",

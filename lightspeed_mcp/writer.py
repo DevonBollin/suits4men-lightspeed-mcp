@@ -7,6 +7,7 @@ Each public method of InventoryWriter is one write tool (server.py describes the
   update_item_fields    PUT  Item/<id>.json          custom SKU, default cost, description; never prices
   add_po_lines          POST OrderLine.json, per line   new lines on an open purchase order
   receive_po_lines      PUT  OrderLine/<id>.json     mark quantities as received on PO lines
+  move_po_lines         PUT/POST/DELETE OrderLine    point PO lines (nothing checked in) at another item
   move_items_into_matrix  PUT Item/<id>.json, per item   put existing items into a matrix with Color/Size/Fit
   rename_matrix_items   PUT  Item/<id>.json, per item   rebuild matrix items' names from the matrix description
   assign_custom_skus    PUT  Item/<id>.json, per item   give items without a SKU their own one
@@ -1999,6 +2000,102 @@ class InventoryWriter:
                         basis={line_id: lines[line_id].get("timeStamp") for line_id in wanted})
 
         return self._run("remove_po_lines", dry_run, confirm_code, build)
+
+    def move_po_lines(self, order_id: int, moves: list[dict], dry_run: bool = True,
+                      confirm_code: str | None = None) -> dict:
+        """Point PO lines at another item: the line was entered on the wrong item (e.g. a catch-all).
+
+        Lightspeed can't change a line's item, so each move is three requests, in this order:
+        1. the old line's numReceived back to 0 (only if something was received),
+        2. a new line for the new item with the old line's quantity, costs and received count,
+        3. the old line deleted.
+        That order keeps a partial failure safe: received units are never on two lines at once.
+        Lines with anything checked in are refused: that stock is already counted (checkedIn is
+        not writable through the API, so it can't be moved).
+        """
+        def build() -> Plan:
+            if not moves:
+                raise RuleViolation("Refused: give at least one line to move.")
+            if len(moves) > MAX_REQUESTS_PER_CALL // 3:
+                raise RuleViolation(f"Refused: {len(moves)} moves; the limit is {MAX_REQUESTS_PER_CALL // 3} per call "
+                                    "(each move is up to three requests).")
+            order = self._open_order(order_id)
+            lines = {str(line.get("orderLineID")): line for line in self._order_lines(order_id)}
+            wanted = [(str(int(m.get("order_line_id"))), str(int(m.get("item_id")))) for m in moves]
+            line_ids = [w for w, _ in wanted]
+            if len(set(line_ids)) != len(line_ids):
+                raise RuleViolation("Refused: the same PO line is listed twice.")
+            for line_id in line_ids:
+                if line_id not in lines:
+                    raise RuleViolation(f"Refused: line {line_id} is not on purchase order {order_id}.")
+            new_ids = [i for _, i in wanted]
+            if len(set(new_ids)) != len(new_ids):
+                raise RuleViolation("Refused: the same new item is listed twice. Use one line per item.")
+            items = self._items_by_id(list({*new_ids, *(str(lines[w].get("itemID")) for w in line_ids)}))
+            # items that stay on the PO after the moves (lines being moved away don't count)
+            staying = {str(line.get("itemID")): line for lid, line in lines.items() if lid not in line_ids}
+            vendor_id = str(order.get("vendorID"))
+            warnings: list[str] = []
+            requests: list[PlannedRequest] = []
+            units = received_units = 0
+            for line_id, new_id in wanted:
+                line = lines[line_id]
+                old = items.get(str(line.get("itemID"))) or {"itemID": line.get("itemID")}
+                new = items.get(new_id)
+                if new is None:
+                    raise RuleViolation(f"Refused: item {new_id} was not found.")
+                if str(line.get("itemID")) == new_id:
+                    raise RuleViolation(f"Refused: line {line_id} is already on {item_label(new)}.")
+                if fmt.flag(new.get("archived")):
+                    raise RuleViolation(f"Refused: {item_label(new)} is archived.")
+                rules.check_three_piece_spelling(fmt.text(new.get("description")) or "")
+                if rules.is_boys(fmt.text(new.get("description"))):
+                    warnings.append(rules.sell_through_note(item_label(new)))
+                if new_id in staying:
+                    raise RuleViolation(f"Refused: {item_label(new)} is already on PO {order_id} (line "
+                                        f"{staying[new_id].get('orderLineID')}). Use one line per item.")
+                checked_in = fmt.integer(line.get("checkedIn")) or 0
+                if checked_in:
+                    raise RuleViolation(f"Refused: line {line_id} ({item_label(old)}) has {checked_in} checked in. "
+                                        "Stock already added to inventory can't be moved to another item.")
+                received = fmt.integer(line.get("numReceived")) or 0
+                qty = fmt.integer(line.get("quantity")) or 0
+                if str(new.get("defaultVendorID")) != vendor_id:
+                    warnings.append(f"{item_label(new)} has a different default vendor from this PO.")
+                if not fmt.text(new.get("customSku")):
+                    warnings.append(f"{item_label(new)} has no custom SKU.")
+                units += qty
+                received_units += received
+                if received:
+                    requests.append(PlannedRequest(
+                        f"line {line_id}: received {received} -> 0, so the units are never on two lines",
+                        "PUT", f"OrderLine/{line_id}.json", {"numReceived": "0"}))
+                body = {"orderID": str(int(order_id)), "itemID": new_id, "quantity": str(qty),
+                        "price": fmt.text(line.get("price")) or "0",
+                        "originalPrice": fmt.text(line.get("originalPrice")) or fmt.text(line.get("price")) or "0",
+                        "numReceived": str(received)}
+                for key in ("shippingCost", "shippingVendorCost", "discountMoneyValue", "discountMoneyVendorValue"):
+                    if fmt.number(line.get(key)):
+                        body[key] = fmt.text(line.get(key))
+                requests.append(PlannedRequest(
+                    f"new line: {qty} x {item_label(new)} at {body['price']}, {received} received "
+                    f"(was line {line_id}, {item_label(old)})", "POST", "OrderLine.json", body))
+                before = {k: line.get(k) for k in ("orderLineID", "orderID", "itemID", "quantity", "price",
+                                                   "originalPrice", "numReceived", "checkedIn", "shippingCost",
+                                                   "discountMoneyValue")}
+                requests.append(PlannedRequest(f"remove line {line_id}: {qty} x {item_label(old)}", "DELETE",
+                                               f"OrderLine/{line_id}.json", None, before=before))
+            if fmt.date(order.get("receivedDate")):
+                warnings.append("This PO is already being checked in; nothing on the moved lines is checked in yet.")
+            warnings.append("Lightspeed deletes PO lines for good; each old line's values are saved in the write log.")
+            summary = (f"Move {len(wanted)} line(s), {units} unit(s) ({received_units} received, not checked in) on "
+                       f"purchase order {order_id} (vendor '{self._vendor_name(vendor_id)}') to other items. Each new "
+                       "line keeps the old line's quantity, unit cost, shipping/discount share and received count, so "
+                       "the PO's totals don't change. Stock doesn't change: nothing here is checked in.")
+            return Plan("move_po_lines", summary, requests, warnings,
+                        basis={line_id: lines[line_id].get("timeStamp") for line_id in line_ids})
+
+        return self._run("move_po_lines", dry_run, confirm_code, build)
 
     def _ref_taken(self, vendor_id, ref: str, except_order=None) -> dict | None:
         """Another PO (any status, archived too) for this vendor with this reference number."""

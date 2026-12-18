@@ -1284,3 +1284,58 @@ def test_intake_puts_the_size_charge_on_the_large_pairs_line(writer, reads, monk
     with pytest.raises(RuleViolation, match="come to"):
         writer.intake_invoice(**{**invoice, "invoice_number": "INV-7101",
                                  "incidentals": [{"label": "Large Size Charges", "amount": 5}]})
+
+
+# ---- move_po_lines ----------------------------------------------------------------------------------
+
+
+def test_move_received_line_zeroes_adds_then_deletes(writer, reads, fake_api, write_log, write_switch):
+    reads.data["OrderLine"].append({"orderLineID": "14", "orderID": "853", "itemID": "1345", "quantity": "10",
+                                    "numReceived": "10", "checkedIn": "0", "price": "11.51", "originalPrice": "11",
+                                    "shippingCost": "0.51", "shippingVendorCost": "0.51", "timeStamp": "t"})
+    result = writer.move_po_lines(853, [{"order_line_id": 14, "item_id": 1801}])
+    zero, add, delete = result["requests"]
+    assert zero["method"] == "PUT" and zero["path"].endswith("/OrderLine/14.json") and zero["body"] == {"numReceived": "0"}
+    assert add["method"] == "POST" and add["path"].endswith("/OrderLine.json")
+    assert add["body"] == {"orderID": "853", "itemID": "1801", "quantity": "10", "price": "11.51",
+                           "originalPrice": "11", "numReceived": "10", "shippingCost": "0.51",
+                           "shippingVendorCost": "0.51"}
+    assert delete["method"] == "DELETE" and delete["path"].endswith("/OrderLine/14.json")
+    turn_on(write_switch)
+    writer.move_po_lines(853, [{"order_line_id": 14, "item_id": 1801}], dry_run=False,
+                         confirm_code=result["confirm_code"])
+    assert [r.method for r in fake_api.requests] == ["PUT", "POST", "DELETE"]
+    assert any((e.get("before") or {}).get("numReceived") == "10" for e in write_log.entries())
+
+
+def test_move_unreceived_line_skips_the_reset(writer, reads):
+    reads.data["OrderLine"].append({"orderLineID": "14", "orderID": "853", "itemID": "1345", "quantity": "2",
+                                    "numReceived": "0", "checkedIn": "0", "price": "63.50", "timeStamp": "t"})
+    result = writer.move_po_lines(853, [{"order_line_id": 14, "item_id": 1801}])
+    assert [r["method"] for r in result["requests"]] == ["POST", "DELETE"]
+    assert result["requests"][0]["body"]["numReceived"] == "0"
+    assert result["requests"][0]["body"]["originalPrice"] == "63.50"
+
+
+def test_a_line_can_move_onto_an_item_whose_line_is_moving_away(writer, reads):
+    # line 10 (item 1644) moves to 1345 while line 14 (item 1345) moves to 1801: no clash
+    reads.data["OrderLine"].append({"orderLineID": "14", "orderID": "853", "itemID": "1345", "quantity": "2",
+                                    "numReceived": "0", "checkedIn": "0", "price": "63.50", "timeStamp": "t"})
+    result = writer.move_po_lines(853, [{"order_line_id": 10, "item_id": 1345}, {"order_line_id": 14, "item_id": 1801}])
+    assert len(result["requests"]) == 5
+
+
+@pytest.mark.parametrize("order_id, moves, message", [
+    (853, [{"order_line_id": 11, "item_id": 1801}], "1 checked in"),
+    (853, [{"order_line_id": 12, "item_id": 1801}], "not on purchase order 853"),
+    (853, [{"order_line_id": 10, "item_id": 1644}], "already on"),
+    (853, [{"order_line_id": 10, "item_id": 1186}], "already on PO 853"),   # line 11 stays
+    (853, [{"order_line_id": 10, "item_id": 999999}], "not found"),
+    (853, [{"order_line_id": 10, "item_id": 1801}, {"order_line_id": 10, "item_id": 1345}], "listed twice"),
+    (400, [{"order_line_id": 1, "item_id": 1801}], "finished"),
+    (853, [], "at least one"),
+])
+def test_move_line_rules(writer, fake_api, order_id, moves, message):
+    with pytest.raises((RuleViolation, WriteRefused), match=message):
+        writer.move_po_lines(order_id, moves)
+    assert fake_api.requests == []

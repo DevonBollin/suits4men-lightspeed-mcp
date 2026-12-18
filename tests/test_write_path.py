@@ -82,7 +82,7 @@ def test_exactly_these_write_tools():
         "archive_purchase_order", "correct_vendor_numbers", "update_vendor", "archive_vendor", "archive_vendors", "rename_brand",
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",
-        "archive_items", "settle_section"}
+        "archive_items", "settle_section", "move_po_lines"}
 
 
 def test_attribute_sets_send_names_only_and_are_never_deleted():
@@ -106,7 +106,7 @@ def test_deletes_are_limited_to_these():
     assert deletes == {("archive_item", r"Item/\d+\.json"), ("archive_items", r"Item/\d+\.json"),
                        # a counted section's OLD items, once the count has settled them at 0
                        ("settle_section", r"Item/\d+\.json"),
-                       ("remove_po_lines", r"OrderLine/\d+\.json"),
+                       ("remove_po_lines", r"OrderLine/\d+\.json"), ("move_po_lines", r"OrderLine/\d+\.json"),
                        # replace: a corrected document drops lines from the PO it was entered on
                        ("intake_invoice", r"OrderLine/\d+\.json"), ("intake_invoices", r"OrderLine/\d+\.json"),
                        ("archive_purchase_order", r"Order/\d+\.json"), ("archive_vendor", r"Vendor/\d+\.json"),
