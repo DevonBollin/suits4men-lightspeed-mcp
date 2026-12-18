@@ -1339,3 +1339,44 @@ def test_move_line_rules(writer, fake_api, order_id, moves, message):
     with pytest.raises((RuleViolation, WriteRefused), match=message):
         writer.move_po_lines(order_id, moves)
     assert fake_api.requests == []
+
+
+# ---- free lines (no charge on the document) -------------------------------------------------------------------
+
+
+def test_a_free_line_is_a_zero_po_line_and_keeps_the_default_cost(writer):
+    result = writer.intake_invoice(vendor_id=1, invoice_number="302547", lines=[
+        {"item_id": 1345, "quantity": 7, "unit_cost": 0, "free": True, "vendor_number": "CV-50SC"},
+        {"item_id": 1346, "quantity": 1, "unit_cost": 70}])
+    puts = {r["path"].split("/Account/12345/")[1]: r["body"] for r in result["requests"] if r["method"] == "PUT"}
+    assert "defaultCost" not in puts["Item/1345.json"]                     # free: default cost left alone
+    assert "cost" not in puts["Item/1345.json"]["ItemVendorNums"]["ItemVendorNum"][-1] or \
+        puts["Item/1345.json"]["ItemVendorNums"]["ItemVendorNum"][-1]["cost"] != "0.00"
+    assert puts["Item/1346.json"] == {"defaultCost": "70.00"}             # paid lines as before
+    lines = [r for r in result["requests"] if r["path"].endswith("/OrderLine.json")]
+    assert (lines[0]["body"]["price"], lines[0]["body"]["originalPrice"], lines[0]["body"]["quantity"]) == \
+        ("0.00", "0.00", "7")
+    assert "(free)" in lines[0]["does"]
+    assert any("free;" in w and "keeps its default cost" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("line, message", [
+    ({"item_id": 1345, "quantity": 7, "unit_cost": 0}, "mark the line free=true"),
+    ({"item_id": 1345, "quantity": 7, "unit_cost": 8.5, "free": True}, "a free line costs 0"),
+    ({"new_item": {"description": "Silk Tie Navy", "category_id": 116, "price": 39.95}, "quantity": 6,
+      "unit_cost": 0, "free": True}, "Create the item first"),
+])
+def test_free_line_rules(writer, fake_api, line, message):
+    with pytest.raises(RuleViolation, match=message):
+        writer.intake_invoice(vendor_id=1, invoice_number="302547", lines=[line])
+    assert fake_api.requests == []
+
+
+def test_a_free_new_variant_gets_the_matrix_default_cost(writer):
+    line = {"matrix_id": 7, "color": "Cobalt", "size": "44R", "fit": "Slim", "quantity": 1, "unit_cost": 0,
+            "free": True, "price": 599.95}
+    result = writer.intake_invoice(vendor_id=1, invoice_number="302547", lines=[line])
+    new = next(r for r in result["requests"] if r["path"].endswith("/Item.json"))
+    assert new["body"]["defaultCost"] == "61.21"                        # matrix 7's default cost
+    po_line = next(r for r in result["requests"] if r["path"].endswith("/OrderLine.json"))
+    assert po_line["body"]["price"] == "0.00"

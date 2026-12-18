@@ -3,6 +3,7 @@
 Claude reads the document and passes each line as a dict:
 
     quantity, unit_cost            what arrived and what it cost (required)
+    free                           true for a line at no charge (unit_cost 0); the PO line is 0.00
     item_id                        if the item is already known
     upc                            the barcode number (shoe boxes), if printed
     vendor_number                  the vendor's style / item number printed on the invoice

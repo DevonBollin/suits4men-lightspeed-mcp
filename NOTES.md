@@ -926,3 +926,14 @@ Devon asked for these after a gap review of the tools.
   repeats) and `remove_item_ids` (DELETE an item's entries). Routes UPDATE_COUNT_ITEM, DELETE_COUNT_ITEM.
 - get_stock_history notes adjust_stock changes: a BusinessProcess entry for the same item and units within
   10 minutes of a write-log "done" gets "adjust_stock: <reason>".
+
+## Free lines on an invoice (2026-12-18)
+
+- Devon: "We need to be able to do 0 line items. They sent those for free" (Dazi order 302547, 7 ties at
+  $0.00). intake_invoice / intake_invoices lines take `free: true`: unit cost must be 0, the PO line is
+  0.00, the item's default cost is not touched (a saved vendor number gets the item's default cost), and
+  free lines take no size upcharge. A cost of 0 without `free` is refused as a likely misread. A free new
+  matrix variant gets the matrix's default cost; a free brand-new standalone item is refused (create it
+  first). Checked in, free units lower the item's average cost.
+- Lightspeed already holds a $0 PO line (OrderLine 2707, PO 859, item 1388: price 0, 3 checked in), so a
+  0 cost is valid data; the first API POST of one is Dazi 302547.

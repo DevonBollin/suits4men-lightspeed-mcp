@@ -446,7 +446,8 @@ class NewVendor(BaseModel):
 
 class InvoiceLine(BaseModel):
     quantity: Annotated[int, Field(description="Units on this line (that arrived, for a packing slip).")]
-    unit_cost: Annotated[float, Field(description="Unit cost on the invoice.")]
+    unit_cost: Annotated[float, Field(description="Unit cost on the invoice. 0 only with free=true.")]
+    free: Annotated[bool, Field(description="The document shows this line at no charge ($0.00, N/C): its PO line is 0.00 and the item's default cost is left alone. Without it a cost of 0 is refused as a likely misread.")] = False
     item_id: Annotated[int | None, Field(description="The item, when already known.")] = None
     upc: Annotated[str | None, Field(description="The barcode number printed for this line (shoe boxes), if any: matches the item that has it, and goes on a new item.")] = None
     vendor_number: Annotated[str | None, Field(description="The vendor's style / item number as printed.")] = None

@@ -176,6 +176,28 @@ def money_or_zero(value, what: str) -> str:
     return f"{round(amount, 2):.2f}"
 
 
+def line_cost(line: dict, what: str) -> str:
+    """An invoice line's unit cost. 0 only for a line marked free (the vendor sent it at no charge), so a
+    misread or missing cost is still caught; a free line with a cost is refused too."""
+    if line.get("free"):
+        try:
+            amount = float(line.get("unit_cost") or 0)
+        except (TypeError, ValueError):
+            raise RuleViolation(f"Refused: {what} '{line.get('unit_cost')}' is not a number.") from None
+        if amount != 0:
+            raise RuleViolation(f"Refused: {what} is marked free but has a cost of {line.get('unit_cost')}; "
+                                "a free line costs 0.")
+        return "0.00"
+    try:
+        amount = float(line.get("unit_cost"))
+    except (TypeError, ValueError):
+        amount = None
+    if amount == 0:
+        raise RuleViolation(f"Refused: {what} is 0. If the document shows the line at no charge ($0.00, N/C, "
+                            "free), mark the line free=true; otherwise check the cost.")
+    return money(line.get("unit_cost"), what)
+
+
 def signed_money(value, what: str) -> str:
     """An amount that may be negative (a PO's other costs: negative is a discount, per Lightspeed's docs)."""
     try:
@@ -2615,7 +2637,8 @@ class InventoryWriter:
                 for m in matches:
                     size = (size_of(m.values[1]) if m.status == "new_variant" and len(m.values) > 1
                             else size_of(fmt.text((m.item or {}).get("description"))) if m.item else None)
-                    sized.append((m.number, size, int(m.line.get("quantity") or 0)))
+                    if not m.line.get("free"):  # a size upcharge goes on paid lines only
+                        sized.append((m.number, size, int(m.line.get("quantity") or 0)))
                 incidentals, size_extras, size_notes = allocate_size_upcharges(vendor_id, incidentals, sized, refuse=True)
                 warnings += size_notes
 
@@ -2687,8 +2710,11 @@ class InventoryWriter:
             numbers_saved = costs_updated = 0
             for m in matches:
                 qty = quantity(m.line.get("quantity"), f"line {m.number} quantity")
-                cost = money(m.line.get("unit_cost"), f"line {m.number} unit cost")
+                cost = line_cost(m.line, f"line {m.number} unit cost")
                 costs[m.number] = (qty, cost)
+                free = bool(m.line.get("free"))
+                # A free line's items keep (or, when new, get) a real default cost; only the PO line is 0.
+                item_cost = cost
                 number = rules.clean(m.line.get("vendor_number"))
                 save_number = False
                 if save_vendor_numbers and number and not m.vendor_number_known:
@@ -2700,13 +2726,25 @@ class InventoryWriter:
                 upc = rules.clean(m.line.get("upc"))
                 if m.status == "new_variant":
                     matrix, matrix_desc, tags = matrix_info[str(m.matrix.get("itemMatrixID"))]
+                    if free:
+                        if not fmt.number(matrix.get("defaultCost")):
+                            raise RuleViolation(f"Refused: line {m.number} is free and a new item in matrix "
+                                                f"{matrix.get('itemMatrixID')} '{matrix_desc}', which has no default "
+                                                "cost to give it. Set the matrix's default cost first.")
+                        item_cost = money(matrix.get("defaultCost"), "the matrix's default cost")
+                        warnings.append(f"Line {m.number}: free; the new item gets the matrix's default cost "
+                                        f"{item_cost}, and its PO line is 0.00.")
                     if m.line.get("price") is None:
                         raise RuleViolation(f"Refused: line {m.number} is a new item in matrix "
                                             f"{matrix.get('itemMatrixID')} '{matrix_desc}': give its selling price.")
-                    body = self._variant_body(matrix, matrix_desc, m.values, skus.take(m.line.get("custom_sku")), cost,
+                    body = self._variant_body(matrix, matrix_desc, m.values, skus.take(m.line.get("custom_sku")), item_cost,
                                               money(m.line["price"], f"line {m.number} price"),
                                               rules.check_upc(upc) if upc else None, tags)
                 elif m.status == "new_item":
+                    if free:
+                        raise RuleViolation(f"Refused: line {m.number} is free and a new item, which would get no "
+                                            "default cost. Create the item first (create_items, with its usual "
+                                            "cost), then enter the line as free.")
                     entry = {**m.line["new_item"], "cost": m.line.get("unit_cost"), "vendor_ref": vendor_ref}
                     entry["custom_sku"] = entry.get("custom_sku") or m.line.get("custom_sku")
                     entry["upc"] = entry.get("upc") or upc
@@ -2730,13 +2768,18 @@ class InventoryWriter:
                     # invoice. One PUT carries it with the vendor number when both change.
                     item_body, item_changes = {}, []
                     current_cost = fmt.number(item.get("defaultCost"))
-                    if current_cost is None or abs(current_cost - float(cost)) > 0.001:
+                    if free:
+                        warnings.append(f"Line {m.number}: free; {item_label(item)} keeps its default cost "
+                                        f"{item.get('defaultCost') or '(none)'} and its PO line is 0.00. Checked in, "
+                                        "these units lower the item's average cost.")
+                    elif current_cost is None or abs(current_cost - float(cost)) > 0.001:
                         item_body["defaultCost"] = cost
                         item_changes.append(f"default cost {item.get('defaultCost') or '(none)'} -> {cost}")
                         costs_updated += 1
                     if save_number:
                         numbers_saved += 1
-                        item_body["ItemVendorNums"] = self._vendor_numbers_body(item, vendor_ref, number, cost)
+                        item_body["ItemVendorNums"] = self._vendor_numbers_body(item, vendor_ref, number,
+                                                                                None if free else cost)
                         item_changes.append(f"save vendor number {number}")
                     # Standing rule: Manufacturer SKU = the vendor's style-color code.
                     if number and self._manufacturer_sku(item, number):
@@ -2758,12 +2801,12 @@ class InventoryWriter:
                     continue
                 if save_number:
                     numbers_saved += 1
-                    body["ItemVendorNums"] = self._vendor_numbers_body(None, vendor_ref, number, cost)
+                    body["ItemVendorNums"] = self._vendor_numbers_body(None, vendor_ref, number, item_cost)
                 if number:
                     body["manufacturerSku"] = number  # standing rule: the vendor's style-color code
                 name = f"item:{m.number}"
                 requests.append(PlannedRequest(
-                    f"line {m.number}: create '{body['description']}' (SKU {body['customSku']}, cost {cost}, price "
+                    f"line {m.number}: create '{body['description']}' (SKU {body['customSku']}, cost {item_cost}, price "
                     f"{body['Prices']['ItemPrice'][0]['amount']})", "POST", "Item.json", body, creates=name))
                 item_refs[m.number] = new_ref(name)
             new_upcs = [r.body["upc"] for r in requests if r.path == "Item.json" and r.body.get("upc")]
@@ -2832,7 +2875,8 @@ class InventoryWriter:
                 else:
                     requests.append(PlannedRequest(
                         f"line {m.number}: add {qty} x " + (item_label(m.item) if m.item else f"new item {item_ref}")
-                        + f" at {cost}" + (", received" if mark_received else ""), "POST", "OrderLine.json",
+                        + f" at {cost}" + (" (free)" if m.line.get("free") else "")
+                        + (", received" if mark_received else ""), "POST", "OrderLine.json",
                         {"orderID": order_ref, "itemID": item_ref, "quantity": str(qty), "price": cost,
                          "originalPrice": cost, "numReceived": str(qty) if mark_received else "0"}))
             if replace:  # lines the document no longer has are removed (their values go to the write log)
