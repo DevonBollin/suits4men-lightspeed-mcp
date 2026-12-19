@@ -13,6 +13,9 @@ Each public method of InventoryWriter is one write tool (server.py describes the
   sync_matrix_brand     PUT  Item/<id>.json, per item   give matrix items the matrix's brand
   assign_custom_skus    PUT  Item/<id>.json, per item   give items without a SKU their own one
   archive_item          DELETE Item/<id>.json        archive one item (only with stock 0); never a matrix
+  create/update/archive_discount  POST/PUT/DELETE Discount   store discounts picked at checkout
+  markdown_items / end_markdown   PUT Item/<id>.json (Prices)  lower Default price, keep and restore the price before
+  set_discountable      PUT  Item/<id>.json          only the discountable flag
 
 Every method works the same way:
   1. With dry_run=False and the master write switch off, refuse at once, before
@@ -80,7 +83,8 @@ class PlannedRequest:
 # Which ID field a created record's ID is read from, by record type.
 CREATED_ID_FIELDS = {"Order": "orderID", "Item": "itemID", "OrderLine": "orderLineID", "ItemMatrix": "itemMatrixID",
                      "Vendor": "vendorID", "Manufacturer": "manufacturerID", "Category": "categoryID",
-                     "InventoryCount": "inventoryCountID", "ItemAttributeSet": "itemAttributeSetID"}
+                     "InventoryCount": "inventoryCountID", "ItemAttributeSet": "itemAttributeSetID",
+                     "Discount": "discountID"}
 
 
 def new_ref(name: str) -> str:
@@ -4827,3 +4831,406 @@ class InventoryWriter:
                         basis={"tags": {i: self._item_tags(found[i]) for i in ids}})
 
         return self._run("set_item_tags", dry_run, confirm_code, build)
+
+    # ---- 20. store discounts, markdowns and the discountable flag (2026-12-19) ------------------------------
+    #
+    # Store discounts are Lightspeed's Discount records: a name and either a percent or a dollar amount off,
+    # picked by the cashier at checkout. Lightspeed R-Series has no sale-price field on an item: the item's
+    # price levels are Default, MSRP and Online, and extra price levels (PriceLevel) answer 403 to this login
+    # and apply by customer type, not by date. So a markdown here lowers the item's Default price and keeps
+    # the price it had before in state/markdowns.json, so end_markdown can put it back.
+
+    MAX_DISCOUNT_NAME = 255
+
+    def _discounts(self, include_archived: bool = True) -> list[dict]:
+        params = {"archived": "true"} if include_archived else {}
+        rows, _ = self.client.get_all("Discount.json", params)
+        return rows
+
+    @staticmethod
+    def _discount_view(d: dict) -> dict:
+        percent = fmt.number(d.get("discountPercent")) or 0
+        amount = fmt.number(d.get("discountAmount")) or 0
+        kind = f"{round(percent * 100, 2):g}% off" if percent else (f"${amount:.2f} off" if amount else "nothing off")
+        return fmt.prune({"discount_id": fmt.integer(d.get("discountID")), "name": fmt.text(d.get("name")),
+                          "takes": kind, "percent": round(percent * 100, 4) if percent else None,
+                          "amount": amount or None, "require_customer": fmt.flag(d.get("requireCustomer")),
+                          "archived": fmt.flag(d.get("archived")) or None, "updated": fmt.text(d.get("timeStamp"))})
+
+    def list_discounts(self, include_archived: bool = False) -> dict:
+        rows = self._discounts(include_archived)
+        return {"count": len(rows), "discounts": [self._discount_view(d) for d in
+                                                  sorted(rows, key=lambda d: int(d.get("discountID") or 0))],
+                "note": "Store discounts are chosen by the cashier at checkout in Lightspeed; they don't change "
+                        "item prices. Markdowns (lower Default prices) are list_markdowns."}
+
+    @staticmethod
+    def _discount_value(percent, amount) -> tuple[str, str, str]:
+        """(discountPercent, discountAmount, words) for exactly one of percent (e.g. 20 = 20%) or amount."""
+        if (percent is None) == (amount is None):
+            raise RuleViolation("Refused: give exactly one of percent (e.g. 20 for 20% off) or amount (dollars off).")
+        if percent is not None:
+            try:
+                p = float(percent)
+            except (TypeError, ValueError):
+                raise RuleViolation(f"Refused: percent '{percent}' is not a number.") from None
+            if not math.isfinite(p) or p <= 0 or p > 100:
+                raise RuleViolation(f"Refused: percent must be more than 0 and at most 100 (got {percent}).")
+            if 0 < p < 1:
+                raise RuleViolation(f"Refused: percent {percent} is under 1%. Give the percent itself, e.g. 20 for 20% "
+                                    "off, not 0.2.")
+            return f"{round(p / 100, 4):g}", "0", f"{p:g}% off"
+        value = money(amount, "amount")
+        return "0", value, f"${value} off"
+
+    def _check_discount_name(self, name, discounts: list[dict], except_id: str | None = None) -> str:
+        clean = rules.clean(name or "")
+        if not clean:
+            raise RuleViolation("Refused: a discount needs a name (cashiers pick it by name at checkout).")
+        if len(clean) > self.MAX_DISCOUNT_NAME:
+            raise RuleViolation(f"Refused: the name is {len(clean)} characters; the limit is {self.MAX_DISCOUNT_NAME}.")
+        for d in discounts:
+            if fmt.flag(d.get("archived")) or str(d.get("discountID")) == str(except_id):
+                continue
+            if (fmt.text(d.get("name")) or "").lower() == clean.lower():
+                raise RuleViolation(f"Refused: discount {d.get('discountID')} is already called '{d.get('name')}'.")
+        return clean
+
+    def create_discount(self, name: str, percent: float | None = None, amount: float | None = None,
+                        require_customer: bool = False, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        def build() -> Plan:
+            discounts = self._discounts()
+            clean = self._check_discount_name(name, discounts)
+            pct, amt, words = self._discount_value(percent, amount)
+            body = {"name": clean, "discountPercent": pct, "discountAmount": amt,
+                    "requireCustomer": "true" if require_customer else "false"}
+            warnings = []
+            same = [d for d in discounts if not fmt.flag(d.get("archived"))
+                    and (fmt.number(d.get("discountPercent")) or 0) == float(pct)
+                    and (fmt.number(d.get("discountAmount")) or 0) == float(amt)]
+            if same:
+                warnings.append(f"Discount {same[0].get('discountID')} '{same[0].get('name')}' already takes {words}.")
+            if amt != "0":
+                warnings.append(f"A dollar discount takes ${amt} off whatever it is applied to at checkout; Lightspeed "
+                                "doesn't tie it to an item or a price.")
+            summary = (f"Create store discount '{clean}': {words}"
+                       + (", customer required" if require_customer else "")
+                       + ". Cashiers can pick it at checkout as soon as it exists. No item prices change.")
+            return Plan("create_discount", summary,
+                        [PlannedRequest(f"new discount '{clean}' ({words})", "POST", "Discount.json", body,
+                                        creates="discount")], warnings)
+
+        return self._run("create_discount", dry_run, confirm_code, build)
+
+    def _discount(self, discount_id) -> dict:
+        wanted = str(int(discount_id))
+        for d in self._discounts():
+            if str(d.get("discountID")) == wanted:
+                return d
+        raise RuleViolation(f"Refused: discount {discount_id} was not found.")
+
+    def update_discount(self, discount_id: int, name: str | None = None, percent: float | None = None,
+                        amount: float | None = None, require_customer: bool | None = None, dry_run: bool = True,
+                        confirm_code: str | None = None) -> dict:
+        def build() -> Plan:
+            current = self._discount(discount_id)
+            if fmt.flag(current.get("archived")):
+                raise RuleViolation(f"Refused: discount {discount_id} '{current.get('name')}' is archived.")
+            body, changes = {}, []
+            if name is not None:
+                clean = self._check_discount_name(name, self._discounts(), except_id=str(int(discount_id)))
+                if clean != fmt.text(current.get("name")):
+                    body["name"] = clean
+                    changes.append(f"name '{current.get('name')}' -> '{clean}'")
+            if percent is not None or amount is not None:
+                pct, amt, words = self._discount_value(percent, amount)
+                old = self._discount_view(current)["takes"]
+                if (fmt.number(current.get("discountPercent")) or 0) != float(pct) \
+                        or (fmt.number(current.get("discountAmount")) or 0) != float(amt):
+                    body.update({"discountPercent": pct, "discountAmount": amt})
+                    changes.append(f"{old} -> {words}")
+            if require_customer is not None and require_customer != bool(fmt.flag(current.get("requireCustomer"))):
+                body["requireCustomer"] = "true" if require_customer else "false"
+                changes.append(f"customer required {'yes' if require_customer else 'no'}")
+            if not body:
+                raise RuleViolation(f"Refused: nothing to change on discount {discount_id} '{current.get('name')}'.")
+            summary = (f"Change store discount {discount_id} '{current.get('name')}': " + "; ".join(changes)
+                       + ". Only these fields are sent. Sales already made keep the discount they got.")
+            return Plan("update_discount", summary,
+                        [PlannedRequest(f"discount {discount_id}: " + "; ".join(changes), "PUT",
+                                        f"Discount/{int(discount_id)}.json", body,
+                                        before=self._discount_view(current))])
+
+        return self._run("update_discount", dry_run, confirm_code, build)
+
+    def archive_discount(self, discount_id: int, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        def build() -> Plan:
+            current = self._discount(discount_id)
+            if fmt.flag(current.get("archived")):
+                raise RuleViolation(f"Refused: discount {discount_id} '{current.get('name')}' is already archived.")
+            view = self._discount_view(current)
+            summary = (f"Archive store discount {discount_id} '{view.get('name')}' ({view['takes']}): cashiers can no "
+                       "longer pick it. Past sales keep it. Lightspeed archives on DELETE (not yet seen live for "
+                       "discounts; check the discount afterwards with list_discounts include_archived=true).")
+            return Plan("archive_discount", summary,
+                        [PlannedRequest(f"archive discount {discount_id} '{view.get('name')}'", "DELETE",
+                                        f"Discount/{int(discount_id)}.json", None, before=view)])
+
+        return self._run("archive_discount", dry_run, confirm_code, build)
+
+    # ---- markdowns: a lower Default price, with the price before kept so it can be put back --------------
+
+    def _markdowns_path(self) -> Path:
+        return Path(self.writes.write_log.path).parent / "markdowns.json"
+
+    def _markdowns(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self._markdowns_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_markdowns(self, data: dict[str, dict]) -> None:
+        path = self._markdowns_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+
+    def _target_items(self, item_ids: list[int] | None, matrix_id: int | None) -> tuple[list[dict], str]:
+        """Active items named by ID, or a matrix's active items (lowest IDs first), and words for the summary."""
+        if (not item_ids) == (matrix_id is None):
+            raise RuleViolation("Refused: give either item_ids or matrix_id (not both).")
+        if matrix_id is not None:
+            matrix = self.reader._matrix_record(int(matrix_id))
+            if matrix is None:
+                raise RuleViolation(f"Refused: matrix {matrix_id} was not found (or can't be read).")
+            children, _ = self.client.get_all("Item.json", {"itemMatrixID": str(int(matrix_id))})
+            active = sorted((c for c in children if not fmt.flag(c.get("archived"))),
+                            key=lambda c: int(c.get("itemID") or 0))
+            if not active:
+                raise RuleViolation(f"Refused: matrix {matrix_id} has no active items.")
+            return active, f"matrix {matrix_id} '{fmt.text(matrix.get('description')) or ''}'"
+        ids = [str(int(i)) for i in item_ids]
+        if len(set(ids)) != len(ids):
+            raise RuleViolation("Refused: the same item is listed twice.")
+        found = self._items_by_id(ids)
+        items = []
+        for item_id in ids:
+            item = found.get(item_id)
+            if item is None:
+                raise RuleViolation(f"Refused: item {item_id} was not found.")
+            if fmt.flag(item.get("archived")):
+                raise RuleViolation(f"Refused: {item_label(item)} is archived.")
+            items.append(item)
+        return items, f"{len(items)} item(s)"
+
+    @staticmethod
+    def _levels_with_default(item: dict, new_default: str) -> list[dict]:
+        """All of the item's price levels, Default replaced: no level is ever blanked."""
+        current = {str(p.get("useTypeID")): p for p in fmt.as_list((item.get("Prices") or {}).get("ItemPrice"))}
+        levels = [{"amount": new_default, "useTypeID": "1", "useType": "Default"}]
+        for _, type_id, use_type in InventoryWriter.PRICE_LEVELS[1:]:
+            amount = (current.get(type_id) or {}).get("amount")
+            if amount is not None:
+                levels.append({"amount": str(amount), "useTypeID": type_id, "useType": use_type})
+        return levels
+
+    @staticmethod
+    def _markdown_price(original: float, percent_off: float | None, price: float | None, end_in_95: bool) -> str:
+        if percent_off is not None:
+            p = float(percent_off)
+            if not math.isfinite(p) or p <= 0 or p >= 100:
+                raise RuleViolation(f"Refused: percent_off must be more than 0 and under 100 (got {percent_off}).")
+            value = original * (1 - p / 100)
+        else:
+            value = float(money(price, "price"))
+        if end_in_95:
+            value = math.floor(value + 0.05) - 0.05  # down to the nearest .95 (419.97 -> 419.95, 419.90 -> 418.95)
+            if value <= 0:
+                raise RuleViolation("Refused: rounding to .95 leaves no price.")
+        return f"{round(value, 2):.2f}"
+
+    def markdown_items(self, item_ids: list[int] | None = None, matrix_id: int | None = None,
+                       percent_off: float | None = None, price: float | None = None, end_in_95: bool = False,
+                       allow_below_cost: bool = False, dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Lower items' Default price. percent_off is taken from the price before any markdown (the one kept in
+        markdowns.json), so a second markdown of 40% replaces a first of 30% instead of compounding."""
+        planned: list[tuple[str, str, str, str]] = []  # (item_id, original, new price, label), in request order
+
+        def build() -> Plan:
+            planned.clear()
+            if (percent_off is None) == (price is None):
+                raise RuleViolation("Refused: give exactly one of percent_off or price.")
+            items, scope = self._target_items(item_ids, matrix_id)
+            saved = self._markdowns()
+            requests, warnings, below_cost, already = [], [], [], 0
+            for item in items:
+                item_id = str(item.get("itemID"))
+                current = fmt.prices(item).get("Default")
+                if current is None or current <= 0:
+                    warnings.append(f"{item_label(item)} has no Default price; skipped.")
+                    continue
+                original = float(saved[item_id]["original"]) if item_id in saved else float(current)
+                new = self._markdown_price(original, percent_off, price, end_in_95)
+                if abs(float(new) - float(current)) < 0.005:
+                    already += 1
+                    continue
+                if float(new) >= original:
+                    raise RuleViolation(f"Refused: {item_label(item)}: {new} is not below its price before markdown "
+                                        f"{original:.2f}. To raise a price use update_item_prices; to undo a markdown "
+                                        "use end_markdown.")
+                cost = fmt.number(item.get("defaultCost")) or 0
+                if float(new) <= cost:
+                    below_cost.append(f"{item_label(item)} ({new} vs cost {cost:.2f})")
+                off = round((1 - float(new) / original) * 100, 1)
+                label = (f"{item_label(item)}: Default {current:.2f} -> {new} ({off:g}% under {original:.2f})")
+                requests.append(PlannedRequest(label, "PUT", f"Item/{item_id}.json",
+                                               {"Prices": {"ItemPrice": self._levels_with_default(item, new)}},
+                                               before={"itemID": item_id, "Prices": item.get("Prices")}))
+                planned.append((item_id, f"{original:.2f}", new, item_label(item)))
+            if below_cost and not allow_below_cost:
+                raise RuleViolation("Refused: these would sell at or below cost: " + "; ".join(below_cost[:10])
+                                    + (f" and {len(below_cost) - 10} more" if len(below_cost) > 10 else "")
+                                    + ". Pass allow_below_cost=true if that is intended.")
+            if below_cost:
+                warnings.append(f"{len(below_cost)} item(s) will sell at or below cost (allowed): "
+                                + "; ".join(below_cost[:5]))
+            if not requests:
+                raise RuleViolation(f"Refused: nothing to change; every item in {scope} is already at that price"
+                                    + (f" ({already})." if already else "."))
+            left = len(requests) - MAX_REQUESTS_PER_CALL
+            if left > 0:
+                warnings.append(f"{left} more item(s) still need the markdown: call again after this one (items "
+                                "already at the new price are skipped).")
+                del requests[MAX_REQUESTS_PER_CALL:]
+                del planned[MAX_REQUESTS_PER_CALL:]
+            if matrix_id is not None:
+                warnings.append("Only the items' prices change. The matrix's own Default price stays as it is, so a "
+                                "variant added later gets the full price.")
+            if already:
+                warnings.append(f"{already} item(s) already at that price were left out.")
+            how = f"{percent_off:g}% off the price before markdown" if percent_off is not None else f"{price:.2f}"
+            summary = (f"Mark down {len(requests)} item(s) in {scope} to {how}"
+                       + (", rounded down to .95" if end_in_95 else "")
+                       + ". Only the Default price changes (MSRP and Online are sent back as they are). The price "
+                         "before markdown is kept on this computer (markdowns.json) so end_markdown can restore it. "
+                         "Store discounts at checkout still apply on top unless the item is set not discountable.")
+            return Plan("markdown_items", summary, requests, warnings,
+                        basis={"originals": {p[0]: p[1] for p in planned}})
+
+        result = self._run("markdown_items", dry_run, confirm_code, build)
+        if not result.get("dry_run"):
+            done = len(result.get("done") or [])
+            saved = self._markdowns()
+            when = datetime.now().isoformat(timespec="seconds")
+            for item_id, original, new, label in planned[:done]:
+                entry = saved.get(item_id) or {"original": original, "since": when}
+                entry.update({"markdown": new, "item": label, "updated": when})
+                saved[item_id] = entry
+            if done:
+                self._save_markdowns(saved)
+        return result
+
+    def end_markdown(self, item_ids: list[int] | None = None, matrix_id: int | None = None, all_items: bool = False,
+                     dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Put marked-down items back to the Default price they had before markdown_items lowered it."""
+        planned: list[str] = []
+
+        def build() -> Plan:
+            planned.clear()
+            saved = self._markdowns()
+            if all_items:
+                if item_ids or matrix_id is not None:
+                    raise RuleViolation("Refused: all_items=true takes no item_ids or matrix_id.")
+                if not saved:
+                    raise RuleViolation("Refused: no items are marked down (markdowns.json is empty).")
+                found = self._items_by_id(list(saved))
+                items, scope = [found[i] for i in sorted(saved, key=int) if i in found], "every marked-down item"
+            else:
+                items, scope = self._target_items(item_ids, matrix_id)
+            requests, warnings, not_marked = [], [], []
+            for item in items:
+                item_id = str(item.get("itemID"))
+                entry = saved.get(item_id)
+                if entry is None:
+                    not_marked.append(item_label(item))
+                    continue
+                if fmt.flag(item.get("archived")):
+                    warnings.append(f"{item_label(item)} is archived; its markdown record is kept, price untouched.")
+                    continue
+                current = fmt.prices(item).get("Default")
+                if current is None or abs(current - float(entry["markdown"])) > 0.005:
+                    warnings.append(f"{item_label(item)}: Default is {current} now, not the markdown price "
+                                    f"{entry['markdown']}, so someone changed it since; left alone (its markdown "
+                                    "record is kept).")
+                    continue
+                original = money(entry["original"], "price before markdown")
+                requests.append(PlannedRequest(f"{item_label(item)}: Default {current:.2f} -> {original} (back to "
+                                               "before markdown)", "PUT", f"Item/{item_id}.json",
+                                               {"Prices": {"ItemPrice": self._levels_with_default(item, original)}},
+                                               before={"itemID": item_id, "Prices": item.get("Prices")}))
+                planned.append(item_id)
+            if not_marked and matrix_id is None and not all_items:
+                raise RuleViolation("Refused: not marked down by markdown_items: " + "; ".join(not_marked[:10]) + ".")
+            if not requests:
+                raise RuleViolation(f"Refused: nothing to restore in {scope}.")
+            left = len(requests) - MAX_REQUESTS_PER_CALL
+            if left > 0:
+                warnings.append(f"{left} more item(s) still to restore: call again after this one.")
+                del requests[MAX_REQUESTS_PER_CALL:]
+                del planned[MAX_REQUESTS_PER_CALL:]
+            summary = (f"End the markdown on {len(requests)} item(s) in {scope}: each Default price goes back to what "
+                       "it was before markdown_items. MSRP and Online are sent back as they are.")
+            return Plan("end_markdown", summary, requests, warnings,
+                        basis={"originals": {i: saved[i]["original"] for i in planned}})
+
+        result = self._run("end_markdown", dry_run, confirm_code, build)
+        if not result.get("dry_run"):
+            done = len(result.get("done") or [])
+            if done:
+                saved = self._markdowns()
+                for item_id in planned[:done]:
+                    saved.pop(item_id, None)
+                self._save_markdowns(saved)
+        return result
+
+    def list_markdowns(self) -> dict:
+        saved = self._markdowns()
+        rows = [{"item_id": int(i), "item": e.get("item"), "price_before": e.get("original"),
+                 "markdown_price": e.get("markdown"), "since": e.get("since")}
+                for i, e in sorted(saved.items(), key=lambda kv: int(kv[0]))]
+        return {"count": len(rows), "markdowns": rows, "file": str(self._markdowns_path()),
+                "note": "Kept on this computer by markdown_items; end_markdown restores the price before. A price "
+                        "changed in Lightspeed since isn't reflected here until end_markdown checks it."}
+
+    # ---- the discountable flag ------------------------------------------------------------------------
+
+    def set_discountable(self, discountable: bool, item_ids: list[int] | None = None, matrix_id: int | None = None,
+                         dry_run: bool = True, confirm_code: str | None = None) -> dict:
+        """Whether store discounts can be applied to items at checkout. Only `discountable` is sent."""
+
+        def build() -> Plan:
+            items, scope = self._target_items(item_ids, matrix_id)
+            value = "true" if discountable else "false"
+            pending = [i for i in items if bool(fmt.flag(i.get("discountable"))) != bool(discountable)
+                       or i.get("discountable") in (None, "")]
+            if not pending:
+                raise RuleViolation(f"Refused: nothing to change; every item in {scope} is already "
+                                    f"{'discountable' if discountable else 'not discountable'}.")
+            batch = pending[:MAX_REQUESTS_PER_CALL]
+            requests = [PlannedRequest(f"{item_label(i)}: discountable {fmt.text(i.get('discountable')) or '?'} -> "
+                                       f"{value}", "PUT", f"Item/{i.get('itemID')}.json", {"discountable": value})
+                        for i in batch]
+            warnings = []
+            if len(pending) > len(batch):
+                warnings.append(f"{len(pending) - len(batch)} more item(s) still to change: call again after this one.")
+            if len(items) > len(pending):
+                warnings.append(f"{len(items) - len(pending)} item(s) already had that setting and were left out.")
+            summary = (f"Set {len(batch)} item(s) in {scope} to "
+                       + ("discountable: store discounts can be applied to them at checkout."
+                          if discountable else "not discountable: store discounts at checkout skip them.")
+                       + " Only that flag is sent.")
+            return Plan("set_discountable", summary, requests, warnings)
+
+        return self._run("set_discountable", dry_run, confirm_code, build)

@@ -234,6 +234,15 @@ ORDER_LINE_SPLIT = Route("PUT", re.compile(r"OrderLine/\d+\.json"), LINE_SPLIT_F
 # The same plus the line's unit cost: a vendor's size upcharge put on the large sizes' cost (split_po_costs).
 ORDER_LINE_SIZES = Route("PUT", re.compile(r"OrderLine/\d+\.json"), LINE_SPLIT_FIELDS | {"originalPrice"})
 
+# Store discounts (picked by the cashier at checkout): a name, a percent or a dollar amount, and whether a
+# customer is needed. Lightspeed archives a discount on DELETE.
+DISCOUNT_FIELDS = frozenset({"name", "discountPercent", "discountAmount", "requireCustomer"})
+NEW_DISCOUNT = Route("POST", re.compile(r"Discount\.json"), DISCOUNT_FIELDS)
+UPDATE_DISCOUNT = Route("PUT", re.compile(r"Discount/\d+\.json"), DISCOUNT_FIELDS)
+ARCHIVE_DISCOUNT = Route("DELETE", re.compile(r"Discount/\d+\.json"), frozenset())
+# Whether store discounts apply to an item at checkout, and nothing else.
+ITEM_DISCOUNTABLE = Route("PUT", re.compile(r"Item/\d+\.json"), frozenset({"discountable"}))
+
 # Tool name -> the kinds of request it may send. Nothing else can be written.
 WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "create_matrix": (NEW_MATRIX,),
@@ -293,6 +302,13 @@ WRITE_ROUTES: dict[str, tuple[Route, ...]] = {
     "archive_items": (ARCHIVE_ITEM,),
     # A counted section's OLD items: added to its count at 0 (before reconcile), then archived (after).
     "settle_section": (NEW_COUNT_ITEM, ARCHIVE_ITEM),
+    # Store discounts, markdowns (a lower Default price, restored by end_markdown) and the discountable flag.
+    "create_discount": (NEW_DISCOUNT,),
+    "update_discount": (UPDATE_DISCOUNT,),
+    "archive_discount": (ARCHIVE_DISCOUNT,),
+    "markdown_items": (ITEM_PRICES,),
+    "end_markdown": (ITEM_PRICES,),
+    "set_discountable": (ITEM_DISCOUNTABLE,),
 }
 
 
@@ -419,7 +435,7 @@ def make_write_http(base_url: str, switch: WriteSwitch, transport: httpx.BaseTra
 
 
 # The ID fields worth recording from a response record.
-ID_FIELDS = ("itemMatrixID", "itemID", "orderID", "orderLineID", "vendorID", "manufacturerID", "categoryID",
+ID_FIELDS = ("discountID", "itemMatrixID", "itemID", "orderID", "orderLineID", "vendorID", "manufacturerID", "categoryID",
              "inventoryCountID", "inventoryCountItemID", "itemShopID", "itemAttributeSetID")
 
 

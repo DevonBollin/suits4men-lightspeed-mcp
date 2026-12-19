@@ -50,6 +50,8 @@ CALLS = [
     ("search_vendor_catalog", {"vendor_number": "A0000200IX"}),
     ("api_get", {"path": "Manufacturer.json", "params": {"limit": "2"}}),
     ("suggest_custom_skus", {"count": 5}),
+    ("list_discounts", {}),
+    ("list_markdowns", {}),
     ("show_write_log", {}),
     ("compare_snapshots", {"limit": 5}),  # local files only; take_snapshot is left out (it adds a folder)
     ("match_invoice_lines", {"vendor_id": 1, "lines": [
@@ -79,6 +81,11 @@ DRY_RUNS = [
     # Matrix 7 was renamed "Caravelli Suit" on 2026-11-06; about 330 of its items still carry the old name.
     ("rename_matrix_items", {"matrix_id": 7}),
     ("sync_matrix_brand", {"matrix_id": 65}),
+    ("create_discount", {"name": "DRY RUN 15%", "percent": 15}),
+    ("update_discount", {"discount_id": 4, "amount": 15}),
+    ("archive_discount", {"discount_id": 5}),
+    ("markdown_items", {"item_ids": [1345], "percent_off": 30, "end_in_95": True}),
+    ("set_discountable", {"discountable": False, "item_ids": [1345]}),
     # Five of the items without a custom SKU (Stacy Adams shoes); the SKUs are picked automatically.
     ("assign_custom_skus", {"items": [{"item_id": i} for i in (2322, 2323, 2324, 2325, 2326)]}),
     # Only to show the request: 1345 has stock 0 and is on no open PO.

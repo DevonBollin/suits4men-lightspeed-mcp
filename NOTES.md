@@ -937,3 +937,26 @@ Devon asked for these after a gap review of the tools.
   first). Checked in, free units lower the item's average cost.
 - Lightspeed already holds a $0 PO line (OrderLine 2707, PO 859, item 1388: price 0, 3 checked in), so a
   0 cost is valid data; the first API POST of one is Dazi 302547.
+
+
+## Store discounts, markdowns, discountable (2026-12-19)
+
+Devon asked for discount tools ("Build it"). Checked read-only against the live account first:
+
+- **Discount.json is readable** with the current login (3 discounts: 1 "50%" percent 0.5, 4 "Socks" $14.90,
+  5 "Dress Shirts - Standard" $9.95). Fields: discountID, name, discountAmount, discountPercent (a fraction:
+  0.5 = 50%), requireCustomer, archived. Exactly one of percent/amount is non-zero.
+- **Writing a discount is untested**: none of the login's scopes obviously covers it (Discount is store
+  settings, probably an `admin*` scope). If the first create_discount answers 403, the scope has to be found
+  and bootstrap re-run; until then discounts stay a Lightspeed UI task.
+- **PriceLevel.json is 403.** Items carry only Default/MSRP/Online. Extra price levels apply by customer
+  type, not by date, so they aren't a sale price. R-Series has no item sale-price field.
+- So a **markdown** lowers the Default price (same `Prices` PUT as update_item_prices, all levels sent,
+  only Default changed) and keeps the price before in `state/markdowns.json` (written only for requests
+  that came back done). percent_off always counts from that kept price (no compounding). end_markdown
+  restores it, and refuses items whose current Default isn't the recorded markdown price (changed by hand).
+  Refuses at/below cost unless allow_below_cost. The matrix's own Default is left alone.
+- **discountable** is a plain Item field ("true"/"false"); ItemMatrix has none. 1 active item had it false
+  on 2026-12-19 (1501 Tommy Hilfiger Pants). set_discountable sends only that field.
+- Open question: whether an item price PUT in a matrix triggers Lightspeed's matrix/sibling sync (seen for
+  brand 2026-12-18). Check the siblings after the first live markdown on a matrix item.

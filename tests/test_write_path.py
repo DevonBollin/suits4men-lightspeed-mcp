@@ -83,7 +83,8 @@ def test_exactly_these_write_tools():
         "create_category", "rename_category", "delete_category", "create_inventory_count", "create_attribute_set",
         "update_attribute_set", "reassign_items", "set_upcs", "move_category", "adjust_stock", "set_item_tags",
         "archive_items", "settle_section", "move_po_lines", "clear_vendor_numbers",
-        "rename_fit", "sync_matrix_brand"}
+        "rename_fit", "sync_matrix_brand", "create_discount", "update_discount", "archive_discount",
+        "markdown_items", "end_markdown", "set_discountable"}
 
 
 def test_attribute_sets_send_names_only_and_are_never_deleted():
@@ -114,7 +115,9 @@ def test_deletes_are_limited_to_these():
                        ("archive_vendors", r"Vendor/\d+\.json"),
                        ("delete_category", r"Category/\d+\.json"),
                        # a recount: a repeated or mistaken entry on a count awaiting reconciliation
-                       ("create_inventory_count", r"InventoryCountItem/\d+\.json")}
+                       ("create_inventory_count", r"InventoryCountItem/\d+\.json"),
+                       # a store discount (Lightspeed archives it)
+                       ("archive_discount", r"Discount/\d+\.json")}
     for path in ("ItemMatrix/7.json", "ItemAttributeSet/5.json", "Manufacturer/1.json", "Item.json", "OrderLine.json",
                  "Shop/1.json", "InventoryCount/1.json", "ItemShop/5.json"):
         assert not any(r.method == "DELETE" and r.path.fullmatch(path) for _, r in all_routes())
@@ -209,12 +212,14 @@ def test_a_matrix_can_never_be_archived(method):
 
 def test_prices_change_only_when_a_tool_is_asked_to():
     """Prices go on new records (POST), on a matrix's defaults (update_matrix), and on an existing item only
-    through update_item_prices, whose requests carry nothing but prices."""
+    through update_item_prices and the markdown tools, whose requests carry nothing but prices."""
+    price_tools = ("update_item_prices", "markdown_items", "end_markdown")
     for tool, route in all_routes():
         if "Prices" in route.fields:
-            assert route.method == "POST" or tool in ("update_matrix", "update_item_prices"), tool
-    [route] = WRITE_ROUTES["update_item_prices"]
-    assert route.fields == {"Prices"}
+            assert route.method == "POST" or tool in ("update_matrix", *price_tools), tool
+    for tool in price_tools:
+        assert only_route(tool).fields == {"Prices"}
+    assert only_route("set_discountable").fields == {"discountable"}
     assert only_route("update_item_fields").fields == {"customSku", "defaultCost", "description"}
     assert only_route("receive_po_lines").fields == {"numReceived"}
     assert only_route("assign_custom_skus").fields == {"customSku"}

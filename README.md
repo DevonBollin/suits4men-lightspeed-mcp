@@ -243,6 +243,8 @@ across several entries and switched over atomically. See
 | `count_sheet` | Writes a CSV count sheet for a section (category, vendor, matrices, items) to `count_sheets\`: grouped by matrix, sorted by color, size and fit, OLD items to relabel last, a blank "counted" column |
 | `read_count_sheet` | Reads a filled-in count sheet back as `create_inventory_count` entries, 100 per call, and flags bad rows |
 | `queue_labels` | Adds labels to the relabeling queue (`state\label_queue.json`) from a PO, a count, a matrix or a list of items; OLD and archived items are skipped |
+| `list_discounts` | The store discounts cashiers pick at checkout: name, percent or dollar amount off, customer required |
+| `list_markdowns` | Items marked down by `markdown_items`, with the price before and since when (local file only) |
 | `label_queue` | Shows the queue, exports it to `labels\labels_<date>.csv` for the label printer's software (then moves it to history), or removes sources |
 
 ### Write tools
@@ -291,6 +293,10 @@ across several entries and switched over atomically. See
 | `create_attribute_set` / `update_attribute_set` | `POST`/`PUT ItemAttributeSet`: a set's name and its 1-3 attribute names (one is always Color) | Touch Lightspeed's built-in sets 1-4; remove, swap or move Color in a set that matrices use |
 | `reassign_items` | `PUT Item/<id>.json` per item: default vendor, brand (0 clears it) and/or category, only what changes | Touch an item in a matrix (`update_matrix` does the whole matrix), or prices, cost, stock and vendor numbers |
 | `set_upcs` | `PUT Item/<id>.json` per item with only `upc`: the barcode number from its box or tag | Save a UPC that fails its check digit or is already on another item (archived ones too) |
+| `create_discount` / `update_discount` / `archive_discount` | `POST`/`PUT Discount` (name, percent as a fraction or dollar amount, customer required) / `DELETE` (archives) | Give two active discounts the same name; change item prices |
+| `markdown_items` | `PUT Item/<id>.json` per item, up to 100 per call, with all price levels and only Default lowered (percent off the price before markdown, or a set price, optionally ending in .95); the price before is kept in `state\markdowns.json` | Raise a price; go at or below cost unless allowed; change the matrix's own price |
+| `end_markdown` | The same `PUT` with Default back to the price kept in `state\markdowns.json` | Restore an item whose price was changed some other way since the markdown |
+| `set_discountable` | `PUT Item/<id>.json` per item, up to 100 per call, with only `discountable` | Send anything but the flag |
 
 `receive_po_lines` marks goods as received on the PO. Stock on hand changes
 only when someone presses **Add Received To Inventory** on that PO in

@@ -1291,6 +1291,115 @@ def set_item_tags(
     return run(lambda w: w.set_item_tags([i.model_dump() for i in items], dry_run, confirm_code), writer)
 
 
+# ---- store discounts, markdowns, discountable -------------------------------------------------------
+
+
+@tool
+def list_discounts(
+    include_archived: Annotated[bool, Field(description="Also list archived discounts.")] = False,
+) -> str:
+    """The store discounts cashiers pick at checkout (Lightspeed's Discount records): ID, name, percent
+    or dollar amount off, and whether a customer is required. These don't change item prices; for
+    lowered item prices see list_markdowns."""
+    return run(lambda w: w.list_discounts(include_archived), writer)
+
+
+@write_tool
+def create_discount(
+    name: Annotated[str, Field(description="The name cashiers pick at checkout, e.g. 'Holiday 20%'. Must be unique among active discounts.")],
+    percent: Annotated[float | None, Field(description="Percent off, e.g. 20 for 20% (1-100). Give this or amount.")] = None,
+    amount: Annotated[float | None, Field(description="Dollars off, e.g. 25. Give this or percent.")] = None,
+    require_customer: Annotated[bool, Field(description="Only usable on a sale with a customer attached.")] = False,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Create a store discount (percent or dollar amount off) that cashiers can pick at checkout. It
+    is live for every register as soon as it exists. Items set not discountable (set_discountable)
+    can't take it. Item prices don't change."""
+    return run(lambda w: w.create_discount(name, percent, amount, require_customer, dry_run, confirm_code), writer)
+
+
+@write_tool
+def update_discount(
+    discount_id: Annotated[int, Field(description="The discount (list_discounts).")],
+    name: Annotated[str | None, Field(description="New name.")] = None,
+    percent: Annotated[float | None, Field(description="New percent off (e.g. 20); replaces a dollar amount.")] = None,
+    amount: Annotated[float | None, Field(description="New dollars off; replaces a percent.")] = None,
+    require_customer: Annotated[bool | None, Field(description="Whether a customer is required.")] = None,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Change a store discount's name, percent or dollar amount, or customer requirement. Only the
+    changed fields are sent; past sales keep what they got."""
+    return run(lambda w: w.update_discount(discount_id, name, percent, amount, require_customer, dry_run,
+                                           confirm_code), writer)
+
+
+@write_tool
+def archive_discount(
+    discount_id: Annotated[int, Field(description="The discount (list_discounts).")],
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Archive a store discount so cashiers can no longer pick it (Lightspeed archives on DELETE;
+    past sales keep it)."""
+    return run(lambda w: w.archive_discount(discount_id, dry_run, confirm_code), writer)
+
+
+@write_tool
+def markdown_items(
+    item_ids: Annotated[list[int] | None, Field(description="Items to mark down. Give this or matrix_id.")] = None,
+    matrix_id: Annotated[int | None, Field(description="Mark down every active item in this matrix (100 per call; call again for the rest).")] = None,
+    percent_off: Annotated[float | None, Field(description="Percent off the price before markdown, e.g. 30. Give this or price.")] = None,
+    price: Annotated[float | None, Field(description="The new Default price for every item listed. Give this or percent_off.")] = None,
+    end_in_95: Annotated[bool, Field(description="Round each new price down to the nearest .95 (e.g. 419.97 -> 419.95, 419.90 -> 418.95).")] = False,
+    allow_below_cost: Annotated[bool, Field(description="Allow prices at or below the item's cost (refused otherwise).")] = False,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Mark items down: lower their Default (selling) price. Lightspeed R-Series has no sale-price field,
+    so the Default price itself changes; the price before markdown is kept on this computer so
+    end_markdown can put it back. percent_off always counts from the price before markdown (40% after
+    30% is 40% off the original, not compounded). MSRP and Online are sent back unchanged. Refuses
+    prices at or below cost unless allow_below_cost. The matrix's own price is not changed."""
+    return run(lambda w: w.markdown_items(item_ids, matrix_id, percent_off, price, end_in_95, allow_below_cost,
+                                          dry_run, confirm_code), writer)
+
+
+@write_tool
+def end_markdown(
+    item_ids: Annotated[list[int] | None, Field(description="Marked-down items to restore.")] = None,
+    matrix_id: Annotated[int | None, Field(description="Restore every marked-down item in this matrix.")] = None,
+    all_items: Annotated[bool, Field(description="Restore every item markdown_items has marked down.")] = False,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """End a markdown: put items' Default price back to what it was before markdown_items lowered it.
+    An item whose price was changed some other way since is left alone and reported."""
+    return run(lambda w: w.end_markdown(item_ids, matrix_id, all_items, dry_run, confirm_code), writer)
+
+
+@tool
+def list_markdowns() -> str:
+    """Items currently marked down by markdown_items: price before, markdown price, since when. Read
+    from this computer's record (no Lightspeed call)."""
+    return run(lambda w: w.list_markdowns(), writer)
+
+
+@write_tool
+def set_discountable(
+    discountable: Annotated[bool, Field(description="True: store discounts can be applied at checkout. False: they can't.")],
+    item_ids: Annotated[list[int] | None, Field(description="Items to change. Give this or matrix_id.")] = None,
+    matrix_id: Annotated[int | None, Field(description="Every active item in this matrix (100 per call).")] = None,
+    dry_run: DryRun = True,
+    confirm_code: ConfirmCode = None,
+) -> str:
+    """Set whether store discounts can be applied to items at checkout (Lightspeed's Discountable
+    box), e.g. to keep a sale discount off already-marked-down or net-priced items. Only that flag is
+    sent; items already set that way are skipped."""
+    return run(lambda w: w.set_discountable(discountable, item_ids, matrix_id, dry_run, confirm_code), writer)
+
+
 class CountedItem(BaseModel):
     item_id: Annotated[int, Field(description="The item counted.")]
     counted: Annotated[int, Field(description="How many were counted (0 or more).")]
