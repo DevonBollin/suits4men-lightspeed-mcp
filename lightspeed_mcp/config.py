@@ -54,6 +54,11 @@ SCOPES = [
     # scope list says it covers "payment types, discounts, and taxes"; the connector writes only
     # discounts (write_path routes), never payment types or taxes.
     "employee:admin_purchases",
+    # Added 2026-12-19 at Devon's request ("full permissions for everything") after Discount POST
+    # stayed 403 with admin_purchases. employee:all is full read/write, but Lightspeed caps it at
+    # the signing-in employee's own rights, so a 403 that survives it is that employee's role.
+    "employee:all",
+    "employee:admin",
 ]
 
 # api_get guard. True: api_get reads only the inventory endpoints in
