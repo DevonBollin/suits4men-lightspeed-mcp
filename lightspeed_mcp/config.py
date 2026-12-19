@@ -50,6 +50,10 @@ SCOPES = [
     "employee:reports",          # reporting data
     "employee:transfers",        # inventory transfers
     "employee:workbench",        # work orders
+    # Added 2026-12-19: store discounts. POST Discount.json answered 403 without it. Lightspeed's
+    # scope list says it covers "payment types, discounts, and taxes"; the connector writes only
+    # discounts (write_path routes), never payment types or taxes.
+    "employee:admin_purchases",
 ]
 
 # api_get guard. True: api_get reads only the inventory endpoints in
